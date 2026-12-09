@@ -90,7 +90,11 @@ export async function getStudentProfile(req: Request, res: Response): Promise<vo
     data: {
       studentId: student.studentId,
       cardId: card.cardId,
-      profile,
+      photoBase64: student.photoBase64 ?? null,
+      profile: {
+        ...profile,
+        photoBase64: student.photoBase64 ?? null,
+      },
     },
   });
 }
