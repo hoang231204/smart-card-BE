@@ -7,6 +7,7 @@ import {
   handleIssueCard,
   handleListCards,
   handleResetCard,
+  handleRetryProvisionCard,
   handleScanCard,
   handleTerminateSession,
   handleUpdateCardStatus,
@@ -32,6 +33,7 @@ router.get('/:id', requirePermission('card_view'), handleGetCardById);
 
 // Admin card management
 router.post('/issue', requirePermission('card_create'), validateIssueCard, handleIssueCard);
+router.post('/:id/retry-provision', requirePermission('card_create'), handleRetryProvisionCard);
 router.patch(
   '/:id/status',
   requirePermission('card_edit'),

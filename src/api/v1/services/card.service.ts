@@ -19,13 +19,16 @@ import {
   encodeGetPublicKey,
   encodeInitializeCard,
   encodeSelect,
+  encodeSetProfileChunks,
   encodeTerminateCard,
   encodeUnblockCard,
   encodeVerifyPin,
+  encodeWritePhotoChunks,
 } from '../utils/apduCodec';
+import { safeDecryptProfile } from '../controllers/client/student.controller';
 import { uncompressedPublicKeyToPem } from '../utils/ecdsaCrypto';
 import { ensureAppletSelected, sendApduCommand } from './apdu.service';
-import { ResetMode, simulatorClient } from './simulator.client';
+import { ResetMode, simulatorClient, SimulatorError } from './simulator.client';
 
 export function mapAppletStateToCardStatus(state: number, fallback: CardStatus): CardStatus {
   switch (state) {
@@ -92,6 +95,8 @@ export async function findCardOrThrow(cardId: string): Promise<Card> {
  * createSession -> installApplet -> SELECT -> INITIALIZE_CARD
  * -> GENERATE_KEY_PAIR -> GET_PUBLIC_KEY -> save to MySQL.
  */
+export const DEFAULT_INITIAL_PIN = '123456';
+
 export interface IssuedCardResult {
   cardId: string;
   cardNumber: string;
@@ -103,6 +108,8 @@ export interface IssuedCardResult {
   sessionExpiresAt: Date | null;
   publicKeyHex: string | null;
   publicKeyPem: string | null;
+  profileSynced: boolean;
+  photoBytes: number;
 }
 
 /**
@@ -133,118 +140,256 @@ async function generateNextCardNumber(): Promise<string> {
   return `${prefix}${String(nextSeq).padStart(6, '0')}`;
 }
 
-export async function issueCard(params: {
-  studentId: string;
-  initialPin: string;
-  profile?: string;
-  appletAid?: string;
-}): Promise<IssuedCardResult> {
-  const {
-    studentId,
-    initialPin,
-    profile = 'STUDENT_CARD_V1',
-    appletAid = DEFAULT_APPLET_AID,
-  } = params;
-  const normalizedAid = appletAid.replace(/\s+/g, '').toUpperCase();
-  if (!/^[0-9A-F]{10,32}$/.test(normalizedAid) || normalizedAid.length % 2 !== 0) {
-    throw new AppError('appletAid must be 5-16 bytes valid HEX (10-32 chars)', 400, 'INVALID_AID');
+/**
+ * Automatically generates the next ISO 7816-5 Java Card Applet AID by incrementing
+ * the highest existing AID by +1 (starting from DEFAULT_APPLET_AID = A00000000101).
+ */
+async function generateNextAppletAid(): Promise<string> {
+  const rows = await Card.findAll({ attributes: ['appletAid'] });
+  const baseAid = BigInt(`0x${DEFAULT_APPLET_AID}`);
+  let maxAid: bigint | null = null;
+
+  for (const row of rows) {
+    const clean = (row.appletAid ?? '').trim().toUpperCase();
+    if (/^[ADEF][0-9A-F]{11}$/.test(clean)) {
+      const val = BigInt(`0x${clean}`);
+      if (maxAid === null || val > maxAid) {
+        maxAid = val;
+      }
+    }
   }
 
-  const student = await Student.findByPk(studentId);
-  if (!student) {
-    throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
-  }
+  const nextVal = maxAid === null ? baseAid : maxAid + 1n;
+  return nextVal.toString(16).toUpperCase().padStart(12, '0');
+}
 
-  const cardId = uuidv4();
+async function ensureProvisionSession(card: Card, profile: string): Promise<string> {
+  let sessionId = card.simulatorSessionId;
+  let sessionStatus: string | null = null;
 
-  // 1. Create simulator session
-  const session = await simulatorClient.createSession({
-    cardId,
-    profile,
-    metadata: { studentId },
-  });
-
-  // Persist initial card row so APDU logs can reference cardId
-  let card: Card | null = null;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const cardNumber = await generateNextCardNumber();
+  if (sessionId) {
     try {
-      card = await Card.create({
-        cardId,
-        cardNumber,
-        studentId,
-        appletAid: normalizedAid,
-        lastCounter: 0,
-        cardStatus: 'INIT',
-        pinBlocked: false,
-        pinAttemptsRemaining: 3,
-        simulatorSessionId: session.sessionId,
-        simulatorStatus: session.status,
-        sessionExpiresAt: session.expiresAt ? new Date(session.expiresAt) : null,
-      });
-      break;
+      const status = await simulatorClient.getSessionStatus(sessionId);
+      if (status.status !== 'TERMINATED') {
+        sessionStatus = status.status;
+      } else {
+        sessionId = null;
+      }
     } catch (err) {
-      const isUniqueErr =
-        err instanceof Error && err.name === 'SequelizeUniqueConstraintError';
-      if (!isUniqueErr || attempt === 4) {
-        await simulatorClient.terminateSession(session.sessionId).catch(() => undefined);
+      if (err instanceof SimulatorError && err.code === 'SESSION_NOT_FOUND') {
+        sessionId = null;
+      } else {
         throw err;
       }
     }
   }
-  if (!card) {
-    await simulatorClient.terminateSession(session.sessionId).catch(() => undefined);
-    throw new AppError('Could not allocate unique card number', 500, 'CARD_NUMBER_GENERATION_FAILED');
+
+  if (!sessionId) {
+    const created = await simulatorClient.createSession({
+      cardId: card.cardId,
+      profile,
+      metadata: { studentId: card.studentId },
+    });
+    sessionId = created.sessionId;
+    sessionStatus = created.status;
+    await card.update({
+      simulatorSessionId: created.sessionId,
+      simulatorStatus: created.status,
+      sessionExpiresAt: created.expiresAt ? new Date(created.expiresAt) : null,
+    });
   }
 
-  try {
-    // 2. Install Applet
-    const installed = await simulatorClient.installApplet(session.sessionId, {
-      appletAid: normalizedAid,
+  if (sessionStatus === 'READY') {
+    const installed = await simulatorClient.installApplet(sessionId, {
+      appletAid: card.appletAid,
     });
     await card.update({ simulatorStatus: installed.status });
+  }
 
-    // 3. SELECT Applet
-    await sendApduCommand({
-      sessionId: session.sessionId,
-      cardId,
-      commandName: 'SELECT',
-      commandHex: encodeSelect(normalizedAid),
-    });
+  await sendApduCommand({
+    sessionId,
+    cardId: card.cardId,
+    commandName: 'SELECT',
+    commandHex: encodeSelect(card.appletAid),
+  });
 
-    // 4. INITIALIZE_CARD
-    await sendApduCommand({
-      sessionId: session.sessionId,
-      cardId,
-      commandName: 'INITIALIZE_CARD',
-      commandHex: encodeInitializeCard({
-        cardId,
-        studentId,
-        pin: initialPin,
-      }),
-    });
+  return sessionId;
+}
 
-    // 5. GENERATE_KEY_PAIR (ECDSA secp256r1 inside Java Card)
-    await sendApduCommand({
-      sessionId: session.sessionId,
-      cardId,
-      commandName: 'GENERATE_KEY_PAIR',
-      commandHex: encodeGenerateKeyPair(),
-    });
+/**
+ * Idempotent UC03 provisioning pipeline.
+ * Resumes safely from GET_CARD_STATUS, tolerates 9A0B/9A05, re-verifies PIN on 6982,
+ * and preserves cardStatus='INIT' on mid-way failure so admin can retry.
+ */
+async function executeProvisionPipeline(params: {
+  card: Card;
+  student: Student;
+  initialPin: string;
+  profile: string;
+}): Promise<IssuedCardResult> {
+  const { card, student, initialPin, profile } = params;
+  let currentStep = 'CREATE_SESSION';
+
+  try {
+    // 1-3. Ensure Simulator session, install applet if needed, SELECT applet
+    currentStep = 'INSTALL_AND_SELECT_APPLET';
+    let sessionId = await ensureProvisionSession(card, profile);
+
+    const runWithSessionRecovery = async <T>(fn: (sid: string) => Promise<T>): Promise<T> => {
+      try {
+        return await fn(sessionId);
+      } catch (err) {
+        if (err instanceof AppError && err.code === 'CARD_SESSION_EXPIRED') {
+          await card.update({ simulatorSessionId: null, simulatorStatus: 'TERMINATED' });
+          sessionId = await ensureProvisionSession(card, profile);
+          return fn(sessionId);
+        }
+        throw err;
+      }
+    };
+
+    // Inspect current applet state so retry skips already-completed steps
+    currentStep = 'GET_CARD_STATUS';
+    const cardStatusRes = await runWithSessionRecovery((sid) =>
+      sendApduCommand({
+        sessionId: sid,
+        cardId: card.cardId,
+        commandName: 'GET_CARD_STATUS',
+        commandHex: encodeGetCardStatus(),
+      })
+    );
+    const appletStatus = decodeCardStatus(cardStatusRes.raw.data);
+
+    // 4. INITIALIZE_CARD (skip if already initialized or 9A0B)
+    if (appletStatus.state === 0) {
+      currentStep = 'INITIALIZE_CARD';
+      const initRes = await runWithSessionRecovery((sid) =>
+        sendApduCommand({
+          sessionId: sid,
+          cardId: card.cardId,
+          commandName: 'INITIALIZE_CARD',
+          commandHex: encodeInitializeCard({
+            cardId: card.cardId,
+            studentId: student.studentId,
+            pin: initialPin,
+          }),
+          throwOnCardError: false,
+        })
+      );
+      if (!initRes.sw.ok && initRes.sw.statusWord !== '9A0B') {
+        throw new AppError(initRes.sw.message, initRes.sw.httpStatus, initRes.sw.code, {
+          statusWord: initRes.sw.statusWord,
+        });
+      }
+    }
+
+    // 5. GENERATE_KEY_PAIR (skip if already generated or 9A05)
+    if (!appletStatus.keyInitialized) {
+      currentStep = 'GENERATE_KEY_PAIR';
+      const keyRes = await runWithSessionRecovery((sid) =>
+        sendApduCommand({
+          sessionId: sid,
+          cardId: card.cardId,
+          commandName: 'GENERATE_KEY_PAIR',
+          commandHex: encodeGenerateKeyPair(),
+          throwOnCardError: false,
+        })
+      );
+      if (!keyRes.sw.ok && keyRes.sw.statusWord !== '9A05') {
+        throw new AppError(keyRes.sw.message, keyRes.sw.httpStatus, keyRes.sw.code, {
+          statusWord: keyRes.sw.statusWord,
+        });
+      }
+    }
 
     // 6. GET_PUBLIC_KEY
-    const pubKeyRes = await sendApduCommand({
-      sessionId: session.sessionId,
-      cardId,
-      commandName: 'GET_PUBLIC_KEY',
-      commandHex: encodeGetPublicKey(),
-    });
-    const decodedPub = decodePublicKey(pubKeyRes.raw.data);
-    const publicKeyPem = uncompressedPublicKeyToPem(decodedPub.publicKeyHex);
+    if (!card.publicKeyPem || !card.publicKeyHex) {
+      currentStep = 'GET_PUBLIC_KEY';
+      const pubKeyRes = await runWithSessionRecovery((sid) =>
+        sendApduCommand({
+          sessionId: sid,
+          cardId: card.cardId,
+          commandName: 'GET_PUBLIC_KEY',
+          commandHex: encodeGetPublicKey(),
+        })
+      );
+      const decodedPub = decodePublicKey(pubKeyRes.raw.data);
+      const publicKeyPem = uncompressedPublicKeyToPem(decodedPub.publicKeyHex);
+      await card.update({
+        publicKeyHex: decodedPub.publicKeyHex,
+        publicKeyPem,
+      });
+    }
 
+    // 7. VERIFY_PIN (mandatory before SET_PROFILE and WRITE_PHOTO)
+    currentStep = 'VERIFY_PIN';
+    const verifyPinNow = async (sid: string) => {
+      await sendApduCommand({
+        sessionId: sid,
+        cardId: card.cardId,
+        commandName: 'VERIFY_PIN',
+        commandHex: encodeVerifyPin(initialPin),
+      });
+    };
+    await runWithSessionRecovery(verifyPinNow);
+
+    // 8. SET_PROFILE (TLV v1: studentCode, fullName, faculty, major, className)
+    currentStep = 'SET_PROFILE';
+    const decryptedProfile = safeDecryptProfile(student);
+    const profileChunks = encodeSetProfileChunks({
+      studentCode: student.studentId,
+      fullName: decryptedProfile.fullName,
+      faculty: decryptedProfile.faculty,
+      major: decryptedProfile.major,
+      className: decryptedProfile.className,
+    });
+
+    const sendAllChunks = async (
+      commandName: 'SET_PROFILE' | 'WRITE_PHOTO',
+      chunks: string[]
+    ): Promise<void> => {
+      const attemptWrite = async (sid: string) => {
+        for (const chunkHex of chunks) {
+          await sendApduCommand({
+            sessionId: sid,
+            cardId: card.cardId,
+            commandName,
+            commandHex: chunkHex,
+          });
+        }
+      };
+
+      try {
+        await runWithSessionRecovery(attemptWrite);
+      } catch (err) {
+        if (err instanceof AppError && err.code === 'PIN_NOT_VERIFIED') {
+          await runWithSessionRecovery(async (sid) => {
+            await verifyPinNow(sid);
+            await attemptWrite(sid);
+          });
+          return;
+        }
+        throw err;
+      }
+    };
+
+    await sendAllChunks('SET_PROFILE', profileChunks);
+
+    // 9. WRITE_PHOTO (if student has a saved JPEG photo <= 15 KB)
+    let photoBytes = 0;
+    if (student.photoBase64) {
+      currentStep = 'WRITE_PHOTO';
+      const photoBuf = Buffer.from(student.photoBase64, 'base64');
+      if (photoBuf.length > 0) {
+        const photoChunks = encodeWritePhotoChunks(photoBuf);
+        await sendAllChunks('WRITE_PHOTO', photoChunks);
+        photoBytes = photoBuf.length;
+      }
+    }
+
+    // 10. Activate card in MySQL
+    currentStep = 'ACTIVATE_CARD';
     await card.update({
-      publicKeyHex: decodedPub.publicKeyHex,
-      publicKeyPem,
       cardStatus: 'ACTIVE',
       simulatorStatus: 'ACTIVE',
     });
@@ -260,13 +405,115 @@ export async function issueCard(params: {
       sessionExpiresAt: card.sessionExpiresAt,
       publicKeyHex: card.publicKeyHex,
       publicKeyPem: card.publicKeyPem,
+      profileSynced: true,
+      photoBytes,
     };
   } catch (err) {
-    // Clean up simulator session if issuance fails mid-way
-    await simulatorClient.terminateSession(session.sessionId).catch(() => undefined);
-    await card.update({ cardStatus: 'REVOKED', simulatorStatus: 'TERMINATED' }).catch(() => undefined);
-    throw err;
+    // Keep card in INIT (PENDING) state so Admin can retry from the exact failed step
+    if (card.cardStatus !== 'ACTIVE') {
+      await card.update({ cardStatus: 'INIT' }).catch(() => undefined);
+    }
+
+    const baseMessage = err instanceof Error ? err.message : 'Card provisioning failed';
+    const baseStatus = err instanceof AppError ? err.statusCode : 502;
+    const baseCode = err instanceof AppError ? err.code : 'PROVISIONING_FAILED';
+    const prevDetails =
+      err instanceof AppError && typeof err.details === 'object' && err.details !== null
+        ? (err.details as Record<string, unknown>)
+        : {};
+
+    throw new AppError(`Phát hành thẻ dừng ở bước ${currentStep}: ${baseMessage}`, baseStatus, baseCode, {
+      ...prevDetails,
+      cardId: card.cardId,
+      cardNumber: card.cardNumber,
+      appletAid: card.appletAid,
+      failedStep: currentStep,
+    });
   }
+}
+
+export async function issueCard(params: {
+  studentId: string;
+  initialPin?: string;
+  profile?: string;
+  appletAid?: string;
+}): Promise<IssuedCardResult> {
+  const {
+    studentId,
+    initialPin = DEFAULT_INITIAL_PIN,
+    profile = 'STUDENT_CARD_V1',
+    appletAid,
+  } = params;
+
+  const normalizedAid = appletAid?.trim()
+    ? appletAid.replace(/\s+/g, '').toUpperCase()
+    : await generateNextAppletAid();
+
+  if (!/^[0-9A-F]{10,32}$/.test(normalizedAid) || normalizedAid.length % 2 !== 0) {
+    throw new AppError('appletAid must be 5-16 bytes valid HEX (10-32 chars)', 400, 'INVALID_AID');
+  }
+
+  const student = await Student.findByPk(studentId);
+  if (!student) {
+    throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+
+  const cardId = uuidv4();
+
+  // Persist initial card row (INIT / PENDING) so APDU logs & retry can reference cardId
+  let card: Card | null = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const cardNumber = await generateNextCardNumber();
+    try {
+      card = await Card.create({
+        cardId,
+        cardNumber,
+        studentId,
+        appletAid: normalizedAid,
+        lastCounter: 0,
+        cardStatus: 'INIT',
+        pinBlocked: false,
+        pinAttemptsRemaining: 3,
+        simulatorSessionId: null,
+        simulatorStatus: null,
+        sessionExpiresAt: null,
+      });
+      break;
+    } catch (err) {
+      const isUniqueErr =
+        err instanceof Error && err.name === 'SequelizeUniqueConstraintError';
+      if (!isUniqueErr || attempt === 4) {
+        throw err;
+      }
+    }
+  }
+  if (!card) {
+    throw new AppError('Could not allocate unique card number', 500, 'CARD_NUMBER_GENERATION_FAILED');
+  }
+
+  return executeProvisionPipeline({ card, student, initialPin, profile });
+}
+
+export async function retryProvisionCard(
+  cardId: string,
+  params: { initialPin?: string; profile?: string } = {}
+): Promise<IssuedCardResult> {
+  const card = await findCardOrThrow(cardId);
+  if (card.cardStatus === 'REVOKED') {
+    throw new AppError('Cannot retry provisioning on a revoked card', 409, 'CARD_REVOKED');
+  }
+
+  const student = await Student.findByPk(card.studentId);
+  if (!student) {
+    throw new AppError(`Student not found: ${card.studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+
+  return executeProvisionPipeline({
+    card,
+    student,
+    initialPin: params.initialPin ?? DEFAULT_INITIAL_PIN,
+    profile: params.profile ?? 'STUDENT_CARD_V1',
+  });
 }
 
 export async function scanCard(cardId: string) {

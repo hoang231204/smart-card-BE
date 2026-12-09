@@ -14,6 +14,7 @@ import {
   Wallet,
 } from '../../models';
 import { encryptProfile } from '../../utils/aesCrypto';
+import { normalizeAndValidatePhotoBase64 } from '../../validations/admin/student.validation';
 import { safeDecryptProfile, type StudentProfilePayload } from '../client/student.controller';
 
 export { getStudentProfile, type StudentProfilePayload } from '../client/student.controller';
@@ -52,6 +53,7 @@ export async function listStudents(_req: Request, res: Response): Promise<void> 
         major: profile.major ?? '',
         className: profile.className ?? '',
         academicYear: profile.academicYear ?? '',
+        photoBase64: student.photoBase64 ?? null,
         status: profile.status ?? (user?.isActive === false ? 'SUSPENDED' : 'ACTIVE'),
         createdAt: student.createdAt,
         updatedAt: student.updatedAt,
@@ -79,6 +81,7 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
     major = '',
     className = '',
     academicYear = '',
+    photoBase64,
     status = 'ACTIVE',
     username,
     password = process.env.DEFAULT_STUDENT_PASSWORD ?? '123456',
@@ -96,6 +99,7 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
     major?: string;
     className?: string;
     academicYear?: string;
+    photoBase64?: string | null;
     status?: 'ACTIVE' | 'SUSPENDED' | 'GRADUATED';
     username?: string;
     password?: string;
@@ -135,6 +139,7 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
     status,
   };
   const encrypted = encryptProfile(profilePayload);
+  const normalizedPhoto = normalizeAndValidatePhotoBase64(photoBase64);
   const passwordHash = await bcrypt.hash(password, 10);
 
   const created = await sequelize.transaction(async (t) => {
@@ -155,6 +160,7 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
         profileCiphertext: encrypted.ciphertext,
         profileIv: encrypted.ivHex,
         profileAuthTag: encrypted.authTagHex,
+        photoBase64: normalizedPhoto,
       },
       { transaction: t }
     );
@@ -177,6 +183,7 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
       userId: Number(created.user.id),
       username: created.user.username,
       ...profilePayload,
+      photoBase64: created.student.photoBase64 ?? null,
       createdAt: created.student.createdAt,
       updatedAt: created.student.updatedAt,
     },
@@ -195,7 +202,7 @@ export async function updateStudent(req: Request, res: Response): Promise<void> 
   }
 
   const current = safeDecryptProfile(student);
-  const body = req.body as Partial<StudentProfilePayload>;
+  const body = req.body as Partial<StudentProfilePayload> & { photoBase64?: string | null };
 
   const nextProfile: StudentProfilePayload = {
     fullName: body.fullName !== undefined ? body.fullName.trim() : current.fullName,
@@ -222,10 +229,15 @@ export async function updateStudent(req: Request, res: Response): Promise<void> 
   }
 
   const encrypted = encryptProfile(nextProfile);
+  const photoUpdate =
+    body.photoBase64 !== undefined
+      ? { photoBase64: normalizeAndValidatePhotoBase64(body.photoBase64) }
+      : {};
   await student.update({
     profileCiphertext: encrypted.ciphertext,
     profileIv: encrypted.ivHex,
     profileAuthTag: encrypted.authTagHex,
+    ...photoUpdate,
   });
 
   if (body.status) {
@@ -241,6 +253,7 @@ export async function updateStudent(req: Request, res: Response): Promise<void> 
       studentId: student.studentId,
       userId: Number(student.userId),
       ...nextProfile,
+      photoBase64: student.photoBase64 ?? null,
       createdAt: student.createdAt,
       updatedAt: student.updatedAt,
     },

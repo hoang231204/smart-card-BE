@@ -17,7 +17,13 @@ export type ApduCommandName =
   | 'SIGN_TRANSACTION'
   | 'BLOCK_CARD'
   | 'UNBLOCK_CARD'
-  | 'TERMINATE_CARD';
+  | 'TERMINATE_CARD'
+  | 'SET_PROFILE'
+  | 'GET_PROFILE'
+  | 'WRITE_PHOTO'
+  | 'READ_PHOTO'
+  | 'GET_PHOTO_INFO'
+  | 'CLEAR_PHOTO';
 
 const SENSITIVE_COMMANDS = new Set<ApduCommandName>([
   'INITIALIZE_CARD',
@@ -486,6 +492,38 @@ export function parseStatusWord(statusWordRaw: string): ParsedStatusWord {
         message: 'Card is terminated (9A03). Only an admin can unblock it.',
         httpStatus: 423,
       };
+    case '9A05':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'KEY_PAIR_ALREADY_INIT',
+        message: 'Key pair is already initialized on this card (9A05).',
+        httpStatus: 409,
+      };
+    case '9A09':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'PROFILE_NOT_INIT',
+        message: 'Student profile has not been written to this card (9A09).',
+        httpStatus: 404,
+      };
+    case '9A0B':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'CARD_ALREADY_INIT',
+        message: 'Card is already initialized (9A0B).',
+        httpStatus: 409,
+      };
+    case '9A0C':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'PHOTO_NOT_INIT',
+        message: 'Student photo has not been written to this card (9A0C).',
+        httpStatus: 404,
+      };
     default:
       return {
         ok: false,
@@ -508,4 +546,109 @@ export function maskSensitiveApdu(commandName: ApduCommandName, rawCommandHex: s
     return `${header}[MASKED]`;
   }
   return upper.slice(0, 512);
+}
+
+// ============================================================
+// PROFILE TLV (80/90 40) & PHOTO (80/90 42) ENCODERS
+// ============================================================
+
+export interface CardProfileTlvInput {
+  studentCode: string;
+  fullName?: string;
+  email?: string;
+  faculty?: string;
+  major?: string;
+  className?: string;
+  academicYear?: string;
+}
+
+const PROFILE_TLV_MAX_BYTES = 1024;
+const PROFILE_CHUNK_SIZE = 200;
+export const PHOTO_MAX_BYTES = 15360;
+const PHOTO_CHUNK_SIZE = 250;
+
+/**
+ * Encodes student profile fields into TLV v1 bytes:
+ * version(0x01) + [tag(1B) | len(1B) | utf8Value]*
+ * Tags: 01=studentCode, 02=fullName, 03=email, 04=faculty, 05=major, 06=className, 07=academicYear
+ * Splits into chunks <= 200B: intermediate chunks use CLA=0x90, final chunk uses CLA=0x80.
+ */
+export function encodeSetProfileChunks(profile: CardProfileTlvInput): string[] {
+  const entries: Array<[number, string | undefined]> = [
+    [0x01, profile.studentCode],
+    [0x02, profile.fullName],
+    [0x03, profile.email],
+    [0x04, profile.faculty],
+    [0x05, profile.major],
+    [0x06, profile.className],
+    [0x07, profile.academicYear],
+  ];
+
+  const parts: Buffer[] = [Buffer.from([0x01])]; // Schema version 0x01
+
+  for (const [tag, rawVal] of entries) {
+    const val = rawVal?.trim();
+    if (!val) continue;
+    const valBuf = Buffer.from(val, 'utf8');
+    if (valBuf.length > 255) {
+      throw new AppError(
+        `Profile TLV field tag 0x${tag.toString(16).padStart(2, '0')} exceeds 255 UTF-8 bytes`,
+        400,
+        'PROFILE_TLV_FIELD_TOO_LARGE'
+      );
+    }
+    parts.push(Buffer.from([tag, valBuf.length]), valBuf);
+  }
+
+  const tlv = Buffer.concat(parts);
+  if (tlv.length < 3) {
+    throw new AppError('Profile TLV must contain at least one field', 400, 'INVALID_PROFILE_TLV');
+  }
+  if (tlv.length > PROFILE_TLV_MAX_BYTES) {
+    throw new AppError(
+      `Profile TLV (${tlv.length}B) exceeds card limit of ${PROFILE_TLV_MAX_BYTES} bytes`,
+      400,
+      'PROFILE_TLV_TOO_LARGE'
+    );
+  }
+
+  const commands: string[] = [];
+  for (let offset = 0; offset < tlv.length; offset += PROFILE_CHUNK_SIZE) {
+    const chunk = tlv.subarray(offset, Math.min(offset + PROFILE_CHUNK_SIZE, tlv.length));
+    const isLast = offset + chunk.length >= tlv.length;
+    const cla = isLast ? 0x80 : 0x90;
+    commands.push(buildApdu(cla, 0x40, 0x00, 0x00, chunk));
+  }
+  return commands;
+}
+
+/**
+ * Encodes a JPEG photo (<= 15,360 bytes) into WRITE_PHOTO APDU chunks (<= 250B each).
+ * P1 P2 = 16-bit big-endian byte offset. Intermediate chunks use CLA=0x90, final chunk uses CLA=0x80.
+ */
+export function encodeWritePhotoChunks(photoBuffer: Buffer): string[] {
+  if (photoBuffer.length === 0 || photoBuffer.length > PHOTO_MAX_BYTES) {
+    throw new AppError(
+      `Photo size (${photoBuffer.length}B) must be between 1 and ${PHOTO_MAX_BYTES} bytes`,
+      400,
+      'PHOTO_TOO_LARGE'
+    );
+  }
+  if (photoBuffer.length < 2 || photoBuffer[0] !== 0xff || photoBuffer[1] !== 0xd8) {
+    throw new AppError('Photo must be a valid JPEG image (FF D8 header)', 400, 'INVALID_PHOTO_FORMAT');
+  }
+
+  const commands: string[] = [];
+  for (let offset = 0; offset < photoBuffer.length; offset += PHOTO_CHUNK_SIZE) {
+    const chunk = photoBuffer.subarray(
+      offset,
+      Math.min(offset + PHOTO_CHUNK_SIZE, photoBuffer.length)
+    );
+    const isLast = offset + chunk.length >= photoBuffer.length;
+    const cla = isLast ? 0x80 : 0x90;
+    const p1 = (offset >> 8) & 0xff;
+    const p2 = offset & 0xff;
+    commands.push(buildApdu(cla, 0x42, p1, p2, chunk));
+  }
+  return commands;
 }

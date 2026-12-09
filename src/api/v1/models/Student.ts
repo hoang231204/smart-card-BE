@@ -18,6 +18,7 @@ export class Student extends Model<
   declare profileCiphertext: string;
   declare profileIv: string;
   declare profileAuthTag: string;
+  declare photoBase64: CreationOptional<string | null>;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
 }
@@ -49,6 +50,11 @@ Student.init(
       type: DataTypes.CHAR(32),
       allowNull: false,
       field: 'profile_auth_tag',
+    },
+    photoBase64: {
+      type: DataTypes.TEXT('medium'),
+      allowNull: true,
+      field: 'photo_base64',
     },
     createdAt: DataTypes.DATE,
     updatedAt: DataTypes.DATE,

@@ -5,6 +5,7 @@ import { CardStatus } from '../../models/Card';
 import {
   findCardOrThrow,
   issueCard,
+  retryProvisionCard,
   terminateCardSession,
   updateCardStatus,
 } from '../../services/card.service';
@@ -76,12 +77,31 @@ export async function handleIssueCard(req: Request, res: Response): Promise<void
     appletAid?: string;
   };
 
-  if (!studentId || !initialPin) {
-    throw new AppError('studentId and initialPin are required', 400, 'INVALID_REQUEST');
+  if (!studentId) {
+    throw new AppError('studentId is required', 400, 'INVALID_REQUEST');
   }
 
-  const result = await issueCard({ studentId, initialPin, profile, appletAid });
+  const result = await issueCard({
+    studentId,
+    initialPin: initialPin || undefined,
+    profile,
+    appletAid: appletAid || undefined,
+  });
   res.status(201).json({ success: true, data: result });
+}
+
+export async function handleRetryProvisionCard(req: Request, res: Response): Promise<void> {
+  const cardId = String(req.params.id);
+  const { initialPin, profile } = (req.body ?? {}) as {
+    initialPin?: string;
+    profile?: string;
+  };
+
+  const result = await retryProvisionCard(cardId, {
+    initialPin: initialPin || undefined,
+    profile,
+  });
+  res.status(200).json({ success: true, data: result });
 }
 
 export async function handleTerminateSession(req: Request, res: Response): Promise<void> {

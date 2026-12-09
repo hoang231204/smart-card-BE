@@ -22,19 +22,17 @@ export function validateIssueCard(req: Request, _res: Response, next: NextFuncti
     return;
   }
 
-  if (typeof initialPin !== 'string' || !initialPin) {
-    next(new AppError('Mã PIN khởi tạo (initialPin) là bắt buộc', 400, 'INVALID_REQUEST'));
-    return;
-  }
-  if (!isValidPin(initialPin)) {
-    next(
-      new AppError(
-        'Mã PIN khởi tạo phải gồm 4-8 ký tự chữ hoặc số (không dấu, không khoảng trắng)',
-        400,
-        'INVALID_PIN_FORMAT'
-      )
-    );
-    return;
+  if (initialPin !== undefined && initialPin !== '') {
+    if (typeof initialPin !== 'string' || !isValidPin(initialPin)) {
+      next(
+        new AppError(
+          'Mã PIN khởi tạo phải gồm 4-8 ký tự chữ hoặc số (không dấu, không khoảng trắng)',
+          400,
+          'INVALID_PIN_FORMAT'
+        )
+      );
+      return;
+    }
   }
 
   if (appletAid !== undefined && appletAid !== '') {
