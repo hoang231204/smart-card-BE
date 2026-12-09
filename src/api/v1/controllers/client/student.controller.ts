@@ -1,0 +1,91 @@
+import { Request, Response } from 'express';
+import { AppError } from '../../middlewares/errorHandler';
+import { Card, Student } from '../../models';
+import { ensureAppletSelected, sendApduCommand } from '../../services/apdu.service';
+import { decryptProfile } from '../../utils/aesCrypto';
+import { decodeCardStatus, encodeGetCardStatus } from '../../utils/apduCodec';
+
+export interface StudentProfilePayload {
+  fullName: string;
+  email?: string;
+  faculty?: string;
+  major?: string;
+  className?: string;
+  academicYear?: string;
+  status?: 'ACTIVE' | 'SUSPENDED' | 'GRADUATED';
+  walletStatus?: 'ACTIVE' | 'SUSPENDED';
+}
+
+export function safeDecryptProfile(student: Student): StudentProfilePayload {
+  try {
+    return decryptProfile<StudentProfilePayload>({
+      ciphertext: student.profileCiphertext,
+      ivHex: student.profileIv,
+      authTagHex: student.profileAuthTag,
+    });
+  } catch {
+    return { fullName: student.studentId };
+  }
+}
+
+/**
+ * GET /api/v1/client/students/:studentId/profile
+ * Verifies the student's active smart card is PIN-validated (validated = 1)
+ * via GET_CARD_STATUS before decrypting AES-256-GCM profile data.
+ */
+export async function getStudentProfile(req: Request, res: Response): Promise<void> {
+  const studentId = String(req.params.studentId);
+  const requestedCardId = req.query.cardId ? String(req.query.cardId) : undefined;
+
+  if (req.user?.role === 'STUDENT' && req.user.studentId !== studentId) {
+    throw new AppError('You can only view your own profile', 403, 'FORBIDDEN');
+  }
+
+  const student = await Student.findByPk(studentId);
+  if (!student) {
+    throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+
+  const card = requestedCardId
+    ? await Card.findOne({ where: { cardId: requestedCardId, studentId } })
+    : await Card.findOne({
+        where: { studentId, cardStatus: 'ACTIVE' },
+        order: [['createdAt', 'DESC']],
+      });
+
+  if (!card) {
+    throw new AppError(
+      'No active smart card found for this student. Issue and verify PIN first.',
+      403,
+      'ACTIVE_CARD_REQUIRED'
+    );
+  }
+
+  const sessionId = await ensureAppletSelected(card);
+  const statusRes = await sendApduCommand({
+    sessionId,
+    cardId: card.cardId,
+    commandName: 'GET_CARD_STATUS',
+    commandHex: encodeGetCardStatus(),
+  });
+  const cardStatus = decodeCardStatus(statusRes.raw.data);
+
+  if (!cardStatus.pinValidated) {
+    throw new AppError(
+      'Card PIN has not been verified in this session. Please verify PIN before viewing profile.',
+      403,
+      'PIN_NOT_VERIFIED'
+    );
+  }
+
+  const profile = safeDecryptProfile(student);
+
+  res.status(200).json({
+    success: true,
+    data: {
+      studentId: student.studentId,
+      cardId: card.cardId,
+      profile,
+    },
+  });
+}

@@ -1,0 +1,61 @@
+import {
+  CreationOptional,
+  DataTypes,
+  ForeignKey,
+  InferAttributes,
+  InferCreationAttributes,
+  Model,
+} from 'sequelize';
+import { sequelize } from '../../../config/database';
+import { User } from './User';
+
+export class Student extends Model<
+  InferAttributes<Student>,
+  InferCreationAttributes<Student>
+> {
+  declare studentId: string;
+  declare userId: ForeignKey<User['id']>;
+  declare profileCiphertext: string;
+  declare profileIv: string;
+  declare profileAuthTag: string;
+  declare createdAt: CreationOptional<Date>;
+  declare updatedAt: CreationOptional<Date>;
+}
+
+Student.init(
+  {
+    studentId: {
+      type: DataTypes.STRING(32),
+      primaryKey: true,
+      field: 'student_id',
+    },
+    userId: {
+      type: DataTypes.BIGINT.UNSIGNED,
+      allowNull: false,
+      unique: true,
+      field: 'user_id',
+    },
+    profileCiphertext: {
+      type: DataTypes.TEXT,
+      allowNull: false,
+      field: 'profile_ciphertext',
+    },
+    profileIv: {
+      type: DataTypes.CHAR(24),
+      allowNull: false,
+      field: 'profile_iv',
+    },
+    profileAuthTag: {
+      type: DataTypes.CHAR(32),
+      allowNull: false,
+      field: 'profile_auth_tag',
+    },
+    createdAt: DataTypes.DATE,
+    updatedAt: DataTypes.DATE,
+  },
+  {
+    sequelize,
+    tableName: 'students',
+    timestamps: true,
+  }
+);

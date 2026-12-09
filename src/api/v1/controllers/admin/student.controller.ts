@@ -1,0 +1,328 @@
+import bcrypt from 'bcryptjs';
+import { Request, Response } from 'express';
+import { Op } from 'sequelize';
+import { AppError } from '../../middlewares/errorHandler';
+import {
+  ApduLog,
+  Card,
+  Order,
+  PaymentChallenge,
+  sequelize,
+  Student,
+  Transaction,
+  User,
+  Wallet,
+} from '../../models';
+import { encryptProfile } from '../../utils/aesCrypto';
+import { safeDecryptProfile, type StudentProfilePayload } from '../client/student.controller';
+
+export { getStudentProfile, type StudentProfilePayload } from '../client/student.controller';
+
+/**
+ * GET /api/v1/admin/students
+ * Lists all students with decrypted profile fields (ADMIN / OPERATOR).
+ */
+export async function listStudents(_req: Request, res: Response): Promise<void> {
+  const students = await Student.findAll({
+    order: [['createdAt', 'DESC']],
+  });
+  const users = await User.findAll({
+    where: { role: 'STUDENT' },
+    attributes: ['id', 'username', 'isActive'],
+  });
+  const userById = new Map(users.map((u) => [Number(u.id), u]));
+
+  res.status(200).json({
+    success: true,
+    data: students.map((student) => {
+      const profile = safeDecryptProfile(student);
+      const user = userById.get(Number(student.userId));
+      return {
+        studentId: student.studentId,
+        userId: Number(student.userId),
+        username: user?.username ?? student.studentId.toLowerCase(),
+        fullName: profile.fullName ?? student.studentId,
+        email: profile.email ?? `${student.studentId.toLowerCase()}@university.edu.vn`,
+        faculty: profile.faculty ?? '',
+        major: profile.major ?? '',
+        className: profile.className ?? '',
+        academicYear: profile.academicYear ?? '',
+        status: profile.status ?? (user?.isActive === false ? 'SUSPENDED' : 'ACTIVE'),
+        createdAt: student.createdAt,
+        updatedAt: student.updatedAt,
+      };
+    }),
+  });
+}
+
+/**
+ * POST /api/v1/admin/students
+ * Creates User (STUDENT) + encrypted Student profile + Wallet (0 VND) atomically.
+ */
+export async function createStudent(req: Request, res: Response): Promise<void> {
+  const {
+    studentId: rawStudentId,
+    studentCode,
+    fullName,
+    email = '',
+    faculty = '',
+    major = '',
+    className = '',
+    academicYear = '',
+    status = 'ACTIVE',
+    username,
+    password = process.env.DEFAULT_STUDENT_PASSWORD ?? '123456',
+  } = req.body as {
+    studentId?: string;
+    studentCode?: string;
+    fullName?: string;
+    email?: string;
+    faculty?: string;
+    major?: string;
+    className?: string;
+    academicYear?: string;
+    status?: 'ACTIVE' | 'SUSPENDED' | 'GRADUATED';
+    username?: string;
+    password?: string;
+  };
+
+  const studentId = (rawStudentId ?? studentCode ?? '').trim().toUpperCase();
+  if (!studentId || !fullName?.trim()) {
+    throw new AppError('studentId and fullName are required', 400, 'INVALID_REQUEST');
+  }
+  if (studentId.length > 32) {
+    throw new AppError('studentId must be at most 32 characters', 400, 'INVALID_REQUEST');
+  }
+
+  const existingStudent = await Student.findByPk(studentId);
+  if (existingStudent) {
+    throw new AppError(`Student already exists: ${studentId}`, 409, 'STUDENT_EXISTS');
+  }
+
+  const resolvedUsername = (username?.trim() || studentId.toLowerCase()).slice(0, 50);
+  const existingUser = await User.findOne({ where: { username: resolvedUsername } });
+  if (existingUser) {
+    throw new AppError(`Username already exists: ${resolvedUsername}`, 409, 'USERNAME_EXISTS');
+  }
+
+  const profilePayload: StudentProfilePayload = {
+    fullName: fullName.trim(),
+    email: email.trim(),
+    faculty: faculty.trim(),
+    major: major.trim(),
+    className: className.trim(),
+    academicYear: academicYear.trim(),
+    status,
+  };
+  const encrypted = encryptProfile(profilePayload);
+  const passwordHash = await bcrypt.hash(password, 10);
+
+  const created = await sequelize.transaction(async (t) => {
+    const user = await User.create(
+      {
+        username: resolvedUsername,
+        passwordHash,
+        role: 'STUDENT',
+        isActive: status !== 'SUSPENDED',
+      },
+      { transaction: t }
+    );
+
+    const student = await Student.create(
+      {
+        studentId,
+        userId: Number(user.id),
+        profileCiphertext: encrypted.ciphertext,
+        profileIv: encrypted.ivHex,
+        profileAuthTag: encrypted.authTagHex,
+      },
+      { transaction: t }
+    );
+
+    await Wallet.create(
+      {
+        studentId: student.studentId,
+        balance: 0,
+      },
+      { transaction: t }
+    );
+
+    return { user, student };
+  });
+
+  res.status(201).json({
+    success: true,
+    data: {
+      studentId: created.student.studentId,
+      userId: Number(created.user.id),
+      username: created.user.username,
+      ...profilePayload,
+      createdAt: created.student.createdAt,
+      updatedAt: created.student.updatedAt,
+    },
+  });
+}
+
+/**
+ * PUT /api/v1/admin/students/:studentId
+ * Updates a student's encrypted profile fields (ADMIN).
+ */
+export async function updateStudent(req: Request, res: Response): Promise<void> {
+  const studentId = String(req.params.studentId).trim();
+  const student = await Student.findByPk(studentId);
+  if (!student) {
+    throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+
+  const current = safeDecryptProfile(student);
+  const body = req.body as Partial<StudentProfilePayload>;
+
+  const nextProfile: StudentProfilePayload = {
+    fullName: body.fullName !== undefined ? body.fullName.trim() : current.fullName,
+    email: body.email !== undefined ? body.email.trim() : (current.email ?? ''),
+    faculty: body.faculty !== undefined ? body.faculty.trim() : (current.faculty ?? ''),
+    major: body.major !== undefined ? body.major.trim() : (current.major ?? ''),
+    className: body.className !== undefined ? body.className.trim() : (current.className ?? ''),
+    academicYear:
+      body.academicYear !== undefined ? body.academicYear.trim() : (current.academicYear ?? ''),
+    status: body.status ?? current.status ?? 'ACTIVE',
+    ...(current.walletStatus ? { walletStatus: current.walletStatus } : {}),
+  };
+
+  if (!nextProfile.fullName) {
+    throw new AppError('fullName cannot be empty', 400, 'INVALID_REQUEST');
+  }
+
+  const encrypted = encryptProfile(nextProfile);
+  await student.update({
+    profileCiphertext: encrypted.ciphertext,
+    profileIv: encrypted.ivHex,
+    profileAuthTag: encrypted.authTagHex,
+  });
+
+  if (body.status) {
+    await User.update(
+      { isActive: body.status !== 'SUSPENDED' },
+      { where: { id: student.userId } }
+    );
+  }
+
+  res.status(200).json({
+    success: true,
+    data: {
+      studentId: student.studentId,
+      userId: Number(student.userId),
+      ...nextProfile,
+      createdAt: student.createdAt,
+      updatedAt: student.updatedAt,
+    },
+  });
+}
+
+/**
+ * PATCH /api/v1/admin/students/:studentId/status
+ * Locks or unlocks a student account and updates encrypted profile status (ADMIN).
+ */
+export async function updateStudentStatus(req: Request, res: Response): Promise<void> {
+  const studentId = String(req.params.studentId).trim();
+  const { status } = req.body as { status?: string };
+
+  if (status !== 'ACTIVE' && status !== 'SUSPENDED' && status !== 'GRADUATED') {
+    throw new AppError('status must be ACTIVE, SUSPENDED, or GRADUATED', 400, 'INVALID_REQUEST');
+  }
+
+  const student = await Student.findByPk(studentId);
+  if (!student) {
+    throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+
+  const current = safeDecryptProfile(student);
+  const nextProfile: StudentProfilePayload = {
+    ...current,
+    status,
+  };
+  const encrypted = encryptProfile(nextProfile);
+
+  await sequelize.transaction(async (t) => {
+    await student.update(
+      {
+        profileCiphertext: encrypted.ciphertext,
+        profileIv: encrypted.ivHex,
+        profileAuthTag: encrypted.authTagHex,
+      },
+      { transaction: t }
+    );
+
+    await User.update(
+      { isActive: status !== 'SUSPENDED' },
+      { where: { id: student.userId }, transaction: t }
+    );
+  });
+
+  res.status(200).json({
+    success: true,
+    data: {
+      studentId: student.studentId,
+      userId: Number(student.userId),
+      ...nextProfile,
+      createdAt: student.createdAt,
+      updatedAt: student.updatedAt,
+    },
+  });
+}
+
+/**
+ * DELETE /api/v1/admin/students/:studentId
+ * Deletes a student and related records cleanly inside a transaction (ADMIN).
+ */
+export async function deleteStudent(req: Request, res: Response): Promise<void> {
+  const studentId = String(req.params.studentId).trim();
+  const student = await Student.findByPk(studentId);
+  if (!student) {
+    throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+
+  await sequelize.transaction(async (t) => {
+    const cards = await Card.findAll({
+      where: { studentId },
+      attributes: ['cardId'],
+      transaction: t,
+    });
+    const cardIds = cards.map((c) => c.cardId);
+
+    const orders = await Order.findAll({
+      where: { studentId },
+      attributes: ['id'],
+      transaction: t,
+    });
+    const orderIds = orders.map((o) => Number(o.id));
+
+    await Transaction.destroy({ where: { studentId }, transaction: t });
+
+    if (cardIds.length > 0 || orderIds.length > 0) {
+      const challengeOr: Record<string, unknown>[] = [];
+      if (cardIds.length > 0) challengeOr.push({ cardId: { [Op.in]: cardIds } });
+      if (orderIds.length > 0) challengeOr.push({ orderId: { [Op.in]: orderIds } });
+      await PaymentChallenge.destroy({ where: { [Op.or]: challengeOr }, transaction: t });
+    }
+
+    if (orderIds.length > 0) {
+      await Order.destroy({ where: { id: { [Op.in]: orderIds } }, transaction: t });
+    }
+
+    if (cardIds.length > 0) {
+      await ApduLog.destroy({ where: { cardId: { [Op.in]: cardIds } }, transaction: t });
+      await Card.destroy({ where: { cardId: { [Op.in]: cardIds } }, transaction: t });
+    }
+
+    await Wallet.destroy({ where: { studentId }, transaction: t });
+    const userId = Number(student.userId);
+    await student.destroy({ transaction: t });
+    await User.destroy({ where: { id: userId, role: 'STUDENT' }, transaction: t });
+  });
+
+  res.status(200).json({
+    success: true,
+    data: { deleted: true },
+  });
+}

@@ -1,0 +1,78 @@
+import {
+  CreationOptional,
+  DataTypes,
+  ForeignKey,
+  InferAttributes,
+  InferCreationAttributes,
+  Model,
+} from 'sequelize';
+import { sequelize } from '../../../config/database';
+import { Student } from './Student';
+import { User } from './User';
+
+export type OrderStatus = 'PENDING' | 'PAID' | 'FAILED' | 'CANCELLED';
+
+export class Order extends Model<
+  InferAttributes<Order>,
+  InferCreationAttributes<Order>
+> {
+  declare id: CreationOptional<number>;
+  declare orderCode: string;
+  declare staffId: ForeignKey<User['id']>;
+  declare studentId: ForeignKey<Student['studentId']> | null;
+  declare totalAmount: number;
+  declare description: CreationOptional<string | null>;
+  declare status: CreationOptional<OrderStatus>;
+  declare createdAt: CreationOptional<Date>;
+  declare updatedAt: CreationOptional<Date>;
+}
+
+Order.init(
+  {
+    id: {
+      type: DataTypes.BIGINT.UNSIGNED,
+      autoIncrement: true,
+      primaryKey: true,
+    },
+    orderCode: {
+      type: DataTypes.STRING(32),
+      allowNull: false,
+      unique: true,
+      field: 'order_code',
+    },
+    staffId: {
+      type: DataTypes.BIGINT.UNSIGNED,
+      allowNull: false,
+      field: 'staff_id',
+    },
+    studentId: {
+      type: DataTypes.STRING(32),
+      allowNull: true,
+      field: 'student_id',
+    },
+    totalAmount: {
+      type: DataTypes.BIGINT.UNSIGNED,
+      allowNull: false,
+      field: 'total_amount',
+      validate: { min: 1 },
+    },
+    description: {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+      defaultValue: null,
+    },
+    status: {
+      type: DataTypes.ENUM('PENDING', 'PAID', 'FAILED', 'CANCELLED'),
+      allowNull: false,
+      defaultValue: 'PENDING',
+    },
+    createdAt: DataTypes.DATE,
+    updatedAt: DataTypes.DATE,
+  },
+  {
+    sequelize,
+    tableName: 'orders',
+    timestamps: true,
+    indexes: [{ name: 'idx_orders_status', fields: ['status'] }],
+  }
+);

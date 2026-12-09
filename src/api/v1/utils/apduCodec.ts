@@ -1,0 +1,461 @@
+import { AppError } from '../middlewares/errorHandler';
+
+export const DEFAULT_APPLET_AID = 'A00000000101';
+export const PROTOCOL_VERSION = 0x01;
+
+export type ApduCommandName =
+  | 'SELECT'
+  | 'INITIALIZE_CARD'
+  | 'GET_CARD_INFO'
+  | 'GET_CARD_STATUS'
+  | 'VERIFY_PIN'
+  | 'CHANGE_PIN'
+  | 'GET_PIN_STATUS'
+  | 'GENERATE_KEY_PAIR'
+  | 'GET_PUBLIC_KEY'
+  | 'GET_COUNTER'
+  | 'SIGN_TRANSACTION';
+
+const SENSITIVE_COMMANDS = new Set<ApduCommandName>([
+  'INITIALIZE_CARD',
+  'VERIFY_PIN',
+  'CHANGE_PIN',
+]);
+
+function toHexByte(value: number): string {
+  if (!Number.isInteger(value) || value < 0 || value > 255) {
+    throw new AppError(`Invalid byte value: ${value}`, 400, 'INVALID_APDU_DATA');
+  }
+  return value.toString(16).padStart(2, '0').toUpperCase();
+}
+
+export function uuidTo16Bytes(uuid: string): Buffer {
+  const clean = uuid.replace(/-/g, '').trim();
+  if (!/^[0-9a-fA-F]{32}$/.test(clean)) {
+    throw new AppError(`Invalid UUID for 16-byte APDU field: ${uuid}`, 400, 'INVALID_UUID');
+  }
+  return Buffer.from(clean, 'hex');
+}
+
+export function bytes16ToUuid(buf: Buffer): string {
+  if (buf.length !== 16) {
+    throw new AppError('Expected 16 bytes for UUID', 500, 'APDU_PARSE_ERROR');
+  }
+  const hex = buf.toString('hex').toLowerCase();
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function validatePin(pin: string, label = 'PIN'): Buffer {
+  const buf = Buffer.from(pin, 'ascii');
+  if (buf.length < 4 || buf.length > 8 || !/^[0-9A-Za-z]+$/.test(pin)) {
+    throw new AppError(`${label} must be 4-8 ASCII alphanumeric characters`, 400, 'INVALID_PIN_FORMAT');
+  }
+  return buf;
+}
+
+function buildApdu(
+  cla: number,
+  ins: number,
+  p1: number,
+  p2: number,
+  data?: Buffer,
+  le?: number
+): string {
+  const parts: string[] = [toHexByte(cla), toHexByte(ins), toHexByte(p1), toHexByte(p2)];
+  if (data && data.length > 0) {
+    if (data.length > 255) {
+      throw new AppError('Short APDU data exceeds 255 bytes', 400, 'APDU_TOO_LARGE');
+    }
+    parts.push(toHexByte(data.length));
+    parts.push(data.toString('hex').toUpperCase());
+  }
+  if (le !== undefined) {
+    parts.push(toHexByte(le));
+  }
+  return parts.join('');
+}
+
+// ============================================================
+// ENCODERS (11 APDU Commands)
+// ============================================================
+
+/** 1. SELECT Applet: 00 A4 04 00 Lc AID */
+export function encodeSelect(appletAid = DEFAULT_APPLET_AID): string {
+  const aidBuf = Buffer.from(appletAid, 'hex');
+  return buildApdu(0x00, 0xa4, 0x04, 0x00, aidBuf);
+}
+
+/** 2. INITIALIZE_CARD: 80 10 00 00 Lc proto(1B) cardId(16B) stuIdLen(1B) stuId pinLen(1B) pin */
+export function encodeInitializeCard(params: {
+  cardId: string;
+  studentId: string;
+  pin: string;
+  protocolVersion?: number;
+}): string {
+  const protoBuf = Buffer.from([params.protocolVersion ?? PROTOCOL_VERSION]);
+  const cardIdBuf = uuidTo16Bytes(params.cardId);
+  const stuIdBuf = Buffer.from(params.studentId, 'ascii');
+  if (stuIdBuf.length === 0 || stuIdBuf.length > 32) {
+    throw new AppError('studentId must be 1-32 ASCII bytes', 400, 'INVALID_STUDENT_ID');
+  }
+  const pinBuf = validatePin(params.pin, 'PIN');
+
+  const data = Buffer.concat([
+    protoBuf,
+    cardIdBuf,
+    Buffer.from([stuIdBuf.length]),
+    stuIdBuf,
+    Buffer.from([pinBuf.length]),
+    pinBuf,
+  ]);
+  return buildApdu(0x80, 0x10, 0x00, 0x00, data);
+}
+
+/** 3. GET_CARD_INFO: 80 11 00 00 00 */
+export function encodeGetCardInfo(): string {
+  return buildApdu(0x80, 0x11, 0x00, 0x00, undefined, 0x00);
+}
+
+/** 4. GET_CARD_STATUS: 80 12 00 00 06 */
+export function encodeGetCardStatus(): string {
+  return buildApdu(0x80, 0x12, 0x00, 0x00, undefined, 0x06);
+}
+
+/** 5. VERIFY_PIN: 80 20 00 00 Lc pinLen(1B) pin */
+export function encodeVerifyPin(pin: string): string {
+  const pinBuf = validatePin(pin, 'PIN');
+  const data = Buffer.concat([Buffer.from([pinBuf.length]), pinBuf]);
+  return buildApdu(0x80, 0x20, 0x00, 0x00, data);
+}
+
+/** 6. CHANGE_PIN: 80 21 00 00 Lc oldLen(1B) oldPin newLen(1B) newPin */
+export function encodeChangePin(oldPin: string, newPin: string): string {
+  const oldBuf = validatePin(oldPin, 'oldPin');
+  const newBuf = validatePin(newPin, 'newPin');
+  const data = Buffer.concat([
+    Buffer.from([oldBuf.length]),
+    oldBuf,
+    Buffer.from([newBuf.length]),
+    newBuf,
+  ]);
+  return buildApdu(0x80, 0x21, 0x00, 0x00, data);
+}
+
+/** 7. GET_PIN_STATUS: 80 22 00 00 04 */
+export function encodeGetPinStatus(): string {
+  return buildApdu(0x80, 0x22, 0x00, 0x00, undefined, 0x04);
+}
+
+/** 8. GENERATE_KEY_PAIR: 80 30 00 00 */
+export function encodeGenerateKeyPair(): string {
+  return buildApdu(0x80, 0x30, 0x00, 0x00);
+}
+
+/** 9. GET_PUBLIC_KEY: 80 31 00 00 43 */
+export function encodeGetPublicKey(): string {
+  return buildApdu(0x80, 0x31, 0x00, 0x00, undefined, 0x43);
+}
+
+/** 10. GET_COUNTER: 80 32 00 00 04 */
+export function encodeGetCounter(): string {
+  return buildApdu(0x80, 0x32, 0x00, 0x00, undefined, 0x04);
+}
+
+/**
+ * Builds the exact 116-byte payload for SIGN_TRANSACTION:
+ * proto(1B) + payId(16B) + cardId(16B) + amount(8B) + currency(3B)
+ * + merchantHash(32B) + challenge(32B) + expiresAt(8B)
+ */
+export function buildSignTransactionPayload(params: {
+  protocolVersion?: number;
+  paymentId: string;
+  cardId: string;
+  amount: bigint | number;
+  currency?: string;
+  merchantHashHex: string;
+  challengeHex: string;
+  expiresAtUnix: bigint | number;
+}): Buffer {
+  const protoBuf = Buffer.from([params.protocolVersion ?? PROTOCOL_VERSION]);
+  const payIdBuf = uuidTo16Bytes(params.paymentId);
+  const cardIdBuf = uuidTo16Bytes(params.cardId);
+
+  const amountBig = BigInt(params.amount);
+  if (amountBig <= 0n) {
+    throw new AppError('Payment amount must be positive', 400, 'INVALID_AMOUNT');
+  }
+  const amountBuf = Buffer.alloc(8);
+  amountBuf.writeBigUInt64BE(amountBig, 0);
+
+  const currency = params.currency ?? 'VND';
+  const currencyBuf = Buffer.from(currency, 'ascii');
+  if (currencyBuf.length !== 3) {
+    throw new AppError('Currency must be 3 ASCII characters', 400, 'INVALID_CURRENCY');
+  }
+
+  const merchantHashBuf = Buffer.from(params.merchantHashHex, 'hex');
+  if (merchantHashBuf.length !== 32) {
+    throw new AppError('merchantHashHex must be 32 bytes (64 hex chars)', 400, 'INVALID_MERCHANT_HASH');
+  }
+
+  const challengeBuf = Buffer.from(params.challengeHex, 'hex');
+  if (challengeBuf.length !== 32) {
+    throw new AppError('challengeHex must be 32 bytes (64 hex chars)', 400, 'INVALID_CHALLENGE');
+  }
+
+  const expiresBuf = Buffer.alloc(8);
+  expiresBuf.writeBigUInt64BE(BigInt(params.expiresAtUnix), 0);
+
+  const payload = Buffer.concat([
+    protoBuf,
+    payIdBuf,
+    cardIdBuf,
+    amountBuf,
+    currencyBuf,
+    merchantHashBuf,
+    challengeBuf,
+    expiresBuf,
+  ]);
+
+  if (payload.length !== 116) {
+    throw new AppError(`Expected 116-byte payload, got ${payload.length}`, 500, 'PAYLOAD_ENCODE_ERROR');
+  }
+  return payload;
+}
+
+/** 11. SIGN_TRANSACTION: 80 50 00 00 74 <116B payload> 00 */
+export function encodeSignTransaction(payload116Hex: string): string {
+  const payloadBuf = Buffer.from(payload116Hex, 'hex');
+  if (payloadBuf.length !== 116) {
+    throw new AppError('SIGN_TRANSACTION payload must be exactly 116 bytes', 400, 'INVALID_PAYLOAD_LENGTH');
+  }
+  return buildApdu(0x80, 0x50, 0x00, 0x00, payloadBuf, 0x00);
+}
+
+// ============================================================
+// DECODERS
+// ============================================================
+
+export interface DecodedCardInfo {
+  protocolVersion: number;
+  state: number;
+  cardId: string;
+  studentId: string;
+  credentialVersion: number;
+}
+
+export function decodeCardInfo(dataHex: string): DecodedCardInfo {
+  const buf = Buffer.from(dataHex, 'hex');
+  if (buf.length < 20) {
+    throw new AppError('GET_CARD_INFO response too short', 502, 'APDU_PARSE_ERROR');
+  }
+  const protocolVersion = buf.readUInt8(0);
+  const state = buf.readUInt8(1);
+  const cardId = bytes16ToUuid(buf.subarray(2, 18));
+  const stuIdLen = buf.readUInt8(18);
+  if (buf.length < 19 + stuIdLen + 1) {
+    throw new AppError('GET_CARD_INFO response truncated', 502, 'APDU_PARSE_ERROR');
+  }
+  const studentId = buf.subarray(19, 19 + stuIdLen).toString('ascii');
+  const credentialVersion = buf.readUInt8(19 + stuIdLen);
+
+  return { protocolVersion, state, cardId, studentId, credentialVersion };
+}
+
+export interface DecodedCardStatus {
+  state: number;
+  pinBlocked: boolean;
+  attemptsRemaining: number;
+  pinValidated: boolean;
+  keyInitialized: boolean;
+  profileInitialized: boolean;
+}
+
+export function decodeCardStatus(dataHex: string): DecodedCardStatus {
+  const buf = Buffer.from(dataHex, 'hex');
+  if (buf.length < 6) {
+    throw new AppError('GET_CARD_STATUS response must be at least 6 bytes', 502, 'APDU_PARSE_ERROR');
+  }
+  return {
+    state: buf.readUInt8(0),
+    pinBlocked: buf.readUInt8(1) === 1,
+    attemptsRemaining: buf.readUInt8(2),
+    pinValidated: buf.readUInt8(3) === 1,
+    keyInitialized: buf.readUInt8(4) === 1,
+    profileInitialized: buf.readUInt8(5) === 1,
+  };
+}
+
+export interface DecodedPinStatus {
+  pinInitialized: boolean;
+  pinValidated: boolean;
+  attemptsRemaining: number;
+  pinBlocked: boolean;
+}
+
+export function decodePinStatus(dataHex: string): DecodedPinStatus {
+  const buf = Buffer.from(dataHex, 'hex');
+  if (buf.length < 4) {
+    throw new AppError('GET_PIN_STATUS response must be at least 4 bytes', 502, 'APDU_PARSE_ERROR');
+  }
+  return {
+    pinInitialized: buf.readUInt8(0) === 1,
+    pinValidated: buf.readUInt8(1) === 1,
+    attemptsRemaining: buf.readUInt8(2),
+    pinBlocked: buf.readUInt8(3) === 1,
+  };
+}
+
+export interface DecodedPublicKey {
+  algorithm: number;
+  keyLength: number;
+  publicKeyHex: string; // 65 bytes uncompressed: 04 || X(32B) || Y(32B)
+}
+
+export function decodePublicKey(dataHex: string): DecodedPublicKey {
+  const buf = Buffer.from(dataHex, 'hex');
+  if (buf.length < 67) {
+    throw new AppError('GET_PUBLIC_KEY response must be 67 bytes (01 41 + 65B)', 502, 'APDU_PARSE_ERROR');
+  }
+  const algorithm = buf.readUInt8(0);
+  const keyLength = buf.readUInt8(1);
+  if (keyLength !== 65 || buf.readUInt8(2) !== 0x04) {
+    throw new AppError('Unexpected ECDSA uncompressed public key format', 502, 'APDU_PARSE_ERROR');
+  }
+  const publicKeyHex = buf.subarray(2, 67).toString('hex').toUpperCase();
+  return { algorithm, keyLength, publicKeyHex };
+}
+
+export function decodeCounter(dataHex: string): number {
+  const buf = Buffer.from(dataHex, 'hex');
+  if (buf.length < 4) {
+    throw new AppError('GET_COUNTER response must be 4 bytes', 502, 'APDU_PARSE_ERROR');
+  }
+  return buf.readUInt32BE(0);
+}
+
+export interface DecodedSignTransaction {
+  counter: number;
+  signatureLength: number;
+  signatureHex: string; // 64 bytes R(32B) || S(32B)
+}
+
+export function decodeSignTransaction(dataHex: string): DecodedSignTransaction {
+  const buf = Buffer.from(dataHex, 'hex');
+  if (buf.length < 69) {
+    throw new AppError('SIGN_TRANSACTION response must be 69 bytes (4B counter + 1B len + 64B sig)', 502, 'APDU_PARSE_ERROR');
+  }
+  const counter = buf.readUInt32BE(0);
+  const signatureLength = buf.readUInt8(4);
+  if (signatureLength !== 64) {
+    throw new AppError(`Expected 64-byte IEEE P1363 signature, got ${signatureLength}`, 502, 'APDU_PARSE_ERROR');
+  }
+  const signatureHex = buf.subarray(5, 69).toString('hex').toUpperCase();
+  return { counter, signatureLength, signatureHex };
+}
+
+// ============================================================
+// STATUS WORD (SW1 SW2) MAPPER & LOG MASKING
+// ============================================================
+
+export interface ParsedStatusWord {
+  ok: boolean;
+  statusWord: string;
+  code: string;
+  message: string;
+  httpStatus: number;
+  attemptsRemaining?: number;
+}
+
+export function parseStatusWord(statusWordRaw: string): ParsedStatusWord {
+  const sw = statusWordRaw.toUpperCase();
+
+  if (sw === '9000') {
+    return { ok: true, statusWord: sw, code: 'OK', message: 'Success', httpStatus: 200 };
+  }
+
+  if (sw.startsWith('63C')) {
+    const remaining = parseInt(sw.charAt(3), 16);
+    return {
+      ok: false,
+      statusWord: sw,
+      code: 'WRONG_PIN',
+      message: `Incorrect PIN. ${remaining} attempt(s) remaining.`,
+      httpStatus: 401,
+      attemptsRemaining: remaining,
+    };
+  }
+
+  switch (sw) {
+    case '6983':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'PIN_BLOCKED',
+        message: 'Card PIN is blocked due to too many failed attempts.',
+        httpStatus: 423,
+        attemptsRemaining: 0,
+      };
+    case '6982':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'PIN_NOT_VERIFIED',
+        message: 'Security status not satisfied. Please verify PIN first.',
+        httpStatus: 403,
+      };
+    case '6985':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'CONDITIONS_NOT_SATISFIED',
+        message: 'Card state conditions not satisfied for this command.',
+        httpStatus: 409,
+      };
+    case '6A80':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'INCORRECT_DATA',
+        message: 'Incorrect APDU command parameters or data.',
+        httpStatus: 400,
+      };
+    case '6A82':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'APPLET_NOT_FOUND',
+        message: 'Applet or file not found on smart card.',
+        httpStatus: 404,
+      };
+    case '6700':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'WRONG_LENGTH',
+        message: 'Wrong APDU command length.',
+        httpStatus: 400,
+      };
+    default:
+      return {
+        ok: false,
+        statusWord: sw,
+        code: `CARD_ERROR_${sw}`,
+        message: `Smart card returned error status word ${sw}.`,
+        httpStatus: 400,
+      };
+  }
+}
+
+/**
+ * Masks sensitive APDU payloads (INITIALIZE_CARD, VERIFY_PIN, CHANGE_PIN)
+ * so raw PIN bytes are NEVER logged or stored in apdu_logs.
+ */
+export function maskSensitiveApdu(commandName: ApduCommandName, rawCommandHex: string): string {
+  const upper = rawCommandHex.toUpperCase();
+  if (SENSITIVE_COMMANDS.has(commandName)) {
+    const header = upper.slice(0, 8);
+    return `${header}[MASKED]`;
+  }
+  return upper.slice(0, 512);
+}
