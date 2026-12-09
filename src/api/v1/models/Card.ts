@@ -17,6 +17,7 @@ export class Card extends Model<
   InferCreationAttributes<Card>
 > {
   declare cardId: string;
+  declare cardNumber: string;
   declare studentId: ForeignKey<Student['studentId']>;
   declare appletAid: CreationOptional<string>;
   declare publicKeyPem: CreationOptional<string | null>;
@@ -38,6 +39,12 @@ Card.init(
       type: DataTypes.CHAR(36),
       primaryKey: true,
       field: 'card_id',
+    },
+    cardNumber: {
+      type: DataTypes.STRING(32),
+      allowNull: false,
+      unique: true,
+      field: 'card_number',
     },
     studentId: {
       type: DataTypes.STRING(32),

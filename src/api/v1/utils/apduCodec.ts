@@ -14,7 +14,10 @@ export type ApduCommandName =
   | 'GENERATE_KEY_PAIR'
   | 'GET_PUBLIC_KEY'
   | 'GET_COUNTER'
-  | 'SIGN_TRANSACTION';
+  | 'SIGN_TRANSACTION'
+  | 'BLOCK_CARD'
+  | 'UNBLOCK_CARD'
+  | 'TERMINATE_CARD';
 
 const SENSITIVE_COMMANDS = new Set<ApduCommandName>([
   'INITIALIZE_CARD',
@@ -159,6 +162,21 @@ export function encodeGetPublicKey(): string {
 /** 10. GET_COUNTER: 80 32 00 00 04 */
 export function encodeGetCounter(): string {
   return buildApdu(0x80, 0x32, 0x00, 0x00, undefined, 0x04);
+}
+
+/** 11. BLOCK_CARD: 80 13 00 00 */
+export function encodeBlockCard(): string {
+  return buildApdu(0x80, 0x13, 0x00, 0x00);
+}
+
+/** 12. UNBLOCK_CARD: 80 14 P1 00 (P1=00 from BLOCKED, P1=01 from TERMINATED by Admin) */
+export function encodeUnblockCard(fromTerminated = false): string {
+  return buildApdu(0x80, 0x14, fromTerminated ? 0x01 : 0x00, 0x00);
+}
+
+/** 13. TERMINATE_CARD: 80 15 00 00 */
+export function encodeTerminateCard(): string {
+  return buildApdu(0x80, 0x15, 0x00, 0x00);
 }
 
 /**
@@ -435,6 +453,38 @@ export function parseStatusWord(statusWordRaw: string): ParsedStatusWord {
         code: 'WRONG_LENGTH',
         message: 'Wrong APDU command length.',
         httpStatus: 400,
+      };
+    case '6D00':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'INS_NOT_SUPPORTED',
+        message: 'APDU instruction not supported by applet.',
+        httpStatus: 400,
+      };
+    case '9A01':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'CARD_UNINITIALIZED',
+        message: 'Card is uninitialized (9A01). Please initialize the card first.',
+        httpStatus: 409,
+      };
+    case '9A02':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'CARD_BLOCKED',
+        message: 'Card is blocked (9A02) due to PIN lock or admin block.',
+        httpStatus: 423,
+      };
+    case '9A03':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'CARD_TERMINATED',
+        message: 'Card is terminated (9A03). Only an admin can unblock it.',
+        httpStatus: 423,
       };
     default:
       return {

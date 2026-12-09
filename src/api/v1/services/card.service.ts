@@ -1,12 +1,16 @@
+import { Op } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import { AppError } from '../middlewares/errorHandler';
 import { Card, Student } from '../models';
+import { CardStatus } from '../models/Card';
 import {
   DEFAULT_APPLET_AID,
+  ParsedStatusWord,
   decodeCardInfo,
   decodeCardStatus,
   decodePinStatus,
   decodePublicKey,
+  encodeBlockCard,
   encodeChangePin,
   encodeGenerateKeyPair,
   encodeGetCardInfo,
@@ -15,11 +19,65 @@ import {
   encodeGetPublicKey,
   encodeInitializeCard,
   encodeSelect,
+  encodeTerminateCard,
+  encodeUnblockCard,
   encodeVerifyPin,
 } from '../utils/apduCodec';
 import { uncompressedPublicKeyToPem } from '../utils/ecdsaCrypto';
 import { ensureAppletSelected, sendApduCommand } from './apdu.service';
 import { ResetMode, simulatorClient } from './simulator.client';
+
+export function mapAppletStateToCardStatus(state: number, fallback: CardStatus): CardStatus {
+  switch (state) {
+    case 0: // UNINITIALIZED
+    case 1: // INITIALIZED
+      return 'INIT';
+    case 2: // ACTIVE
+      return 'ACTIVE';
+    case 3: // BLOCKED
+      return 'BLOCKED';
+    case 4: // TERMINATED
+      return 'REVOKED';
+    default:
+      return fallback;
+  }
+}
+
+async function handleCardCommandFailure(card: Card, sw: ParsedStatusWord): Promise<never> {
+  if (sw.code === 'WRONG_PIN') {
+    const remaining = sw.attemptsRemaining ?? Math.max(0, card.pinAttemptsRemaining - 1);
+    await card.update({
+      pinAttemptsRemaining: remaining,
+      pinBlocked: remaining === 0,
+      ...(remaining === 0 ? { cardStatus: 'BLOCKED' as const } : {}),
+    });
+    throw new AppError(sw.message, 401, 'WRONG_PIN', {
+      statusWord: sw.statusWord,
+      attemptsRemaining: remaining,
+      pinBlocked: remaining === 0,
+    });
+  }
+
+  if (sw.code === 'PIN_BLOCKED' || sw.code === 'CARD_BLOCKED') {
+    await card.update({
+      pinBlocked: true,
+      pinAttemptsRemaining: 0,
+      cardStatus: 'BLOCKED',
+    });
+    throw new AppError(sw.message, 423, sw.code, {
+      statusWord: sw.statusWord,
+      attemptsRemaining: 0,
+      pinBlocked: true,
+    });
+  }
+
+  if (sw.code === 'CARD_TERMINATED') {
+    await card.update({ cardStatus: 'REVOKED' });
+    throw new AppError(sw.message, 423, 'CARD_TERMINATED', { statusWord: sw.statusWord });
+  }
+
+  throw new AppError(sw.message, sw.httpStatus, sw.code, { statusWord: sw.statusWord });
+}
 
 export async function findCardOrThrow(cardId: string): Promise<Card> {
   const card = await Card.findByPk(cardId);
@@ -36,6 +94,7 @@ export async function findCardOrThrow(cardId: string): Promise<Card> {
  */
 export interface IssuedCardResult {
   cardId: string;
+  cardNumber: string;
   studentId: string;
   appletAid: string;
   cardStatus: string;
@@ -44,6 +103,34 @@ export interface IssuedCardResult {
   sessionExpiresAt: Date | null;
   publicKeyHex: string | null;
   publicKeyPem: string | null;
+}
+
+/**
+ * Generates a unique human-readable card number in format: SSC-YYYY-NNNNNN
+ */
+async function generateNextCardNumber(): Promise<string> {
+  const year = new Date().getFullYear();
+  const prefix = `SSC-${year}-`;
+  const latest = await Card.findOne({
+    where: {
+      cardNumber: {
+        [Op.like]: `${prefix}%`,
+      },
+    },
+    order: [['cardNumber', 'DESC']],
+    attributes: ['cardNumber'],
+  });
+
+  let nextSeq = 1;
+  if (latest?.cardNumber) {
+    const suffix = latest.cardNumber.slice(prefix.length);
+    const parsed = Number.parseInt(suffix, 10);
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      nextSeq = parsed + 1;
+    }
+  }
+
+  return `${prefix}${String(nextSeq).padStart(6, '0')}`;
 }
 
 export async function issueCard(params: {
@@ -78,18 +165,37 @@ export async function issueCard(params: {
   });
 
   // Persist initial card row so APDU logs can reference cardId
-  const card = await Card.create({
-    cardId,
-    studentId,
-    appletAid: normalizedAid,
-    lastCounter: 0,
-    cardStatus: 'INIT',
-    pinBlocked: false,
-    pinAttemptsRemaining: 3,
-    simulatorSessionId: session.sessionId,
-    simulatorStatus: session.status,
-    sessionExpiresAt: session.expiresAt ? new Date(session.expiresAt) : null,
-  });
+  let card: Card | null = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const cardNumber = await generateNextCardNumber();
+    try {
+      card = await Card.create({
+        cardId,
+        cardNumber,
+        studentId,
+        appletAid: normalizedAid,
+        lastCounter: 0,
+        cardStatus: 'INIT',
+        pinBlocked: false,
+        pinAttemptsRemaining: 3,
+        simulatorSessionId: session.sessionId,
+        simulatorStatus: session.status,
+        sessionExpiresAt: session.expiresAt ? new Date(session.expiresAt) : null,
+      });
+      break;
+    } catch (err) {
+      const isUniqueErr =
+        err instanceof Error && err.name === 'SequelizeUniqueConstraintError';
+      if (!isUniqueErr || attempt === 4) {
+        await simulatorClient.terminateSession(session.sessionId).catch(() => undefined);
+        throw err;
+      }
+    }
+  }
+  if (!card) {
+    await simulatorClient.terminateSession(session.sessionId).catch(() => undefined);
+    throw new AppError('Could not allocate unique card number', 500, 'CARD_NUMBER_GENERATION_FAILED');
+  }
 
   try {
     // 2. Install Applet
@@ -145,6 +251,7 @@ export async function issueCard(params: {
 
     return {
       cardId: card.cardId,
+      cardNumber: card.cardNumber,
       studentId: card.studentId,
       appletAid: card.appletAid,
       cardStatus: card.cardStatus,
@@ -182,10 +289,14 @@ export async function scanCard(cardId: string) {
   });
   const cardStatus = decodeCardStatus(statusRes.raw.data);
 
+  const mappedStatus = mapAppletStateToCardStatus(cardStatus.state, card.cardStatus);
+  const nextStatus: CardStatus =
+    cardStatus.pinBlocked && mappedStatus !== 'REVOKED' ? 'BLOCKED' : mappedStatus;
+
   await card.update({
     pinBlocked: cardStatus.pinBlocked,
     pinAttemptsRemaining: cardStatus.attemptsRemaining,
-    cardStatus: cardStatus.pinBlocked ? 'BLOCKED' : card.cardStatus,
+    cardStatus: nextStatus,
   });
 
   return {
@@ -235,6 +346,84 @@ export async function terminateCardSession(cardId: string) {
   };
 }
 
+async function trySendLifecycleApdu(
+  card: Card,
+  commandName: 'BLOCK_CARD' | 'UNBLOCK_CARD' | 'TERMINATE_CARD',
+  commandHex: string
+): Promise<boolean> {
+  if (!card.simulatorSessionId || card.simulatorStatus === 'TERMINATED') {
+    return false;
+  }
+  const sessionId = await ensureAppletSelected(card);
+  const { sw } = await sendApduCommand({
+    sessionId,
+    cardId: card.cardId,
+    commandName,
+    commandHex,
+    throwOnCardError: false,
+  });
+  if (sw.ok) {
+    return true;
+  }
+  if (sw.code === 'INS_NOT_SUPPORTED') {
+    return false;
+  }
+  throw new AppError(sw.message, sw.httpStatus, sw.code, { statusWord: sw.statusWord });
+}
+
+/**
+ * Transitions card status following the Applet State Machine:
+ * - BLOCKED: INITIALIZED / ACTIVE -> BLOCKED (via BLOCK_CARD)
+ * - ACTIVE: BLOCKED -> ACTIVE/INIT (via UNBLOCK_CARD P1=00);
+ *           TERMINATED (REVOKED) -> ACTIVE/INIT (via UNBLOCK_CARD P1=01, Admin only)
+ * - REVOKED (TERMINATED): ACTIVE / BLOCKED -> TERMINATED (via TERMINATE_CARD)
+ */
+export async function updateCardStatus(cardId: string, nextStatus: CardStatus) {
+  const card = await findCardOrThrow(cardId);
+
+  if (nextStatus === 'BLOCKED') {
+    if (card.cardStatus === 'REVOKED') {
+      throw new AppError(
+        'Card is TERMINATED (REVOKED). Admin must unblock it before blocking.',
+        409,
+        'CARD_TERMINATED'
+      );
+    }
+    await trySendLifecycleApdu(card, 'BLOCK_CARD', encodeBlockCard());
+    await card.update({ cardStatus: 'BLOCKED' });
+    return card;
+  }
+
+  if (nextStatus === 'ACTIVE') {
+    const fromTerminated = card.cardStatus === 'REVOKED';
+    if (card.cardStatus === 'BLOCKED' || fromTerminated) {
+      await trySendLifecycleApdu(card, 'UNBLOCK_CARD', encodeUnblockCard(fromTerminated));
+    }
+    const resolvedStatus: CardStatus = card.publicKeyHex ? 'ACTIVE' : 'INIT';
+    await card.update({
+      cardStatus: resolvedStatus,
+      pinBlocked: false,
+      pinAttemptsRemaining: 3,
+    });
+    return card;
+  }
+
+  if (nextStatus === 'REVOKED') {
+    if (card.cardStatus === 'INIT') {
+      throw new AppError(
+        'Cannot terminate an unactivated (INIT) card directly. Activate or delete it instead.',
+        409,
+        'INVALID_STATE_TRANSITION'
+      );
+    }
+    await trySendLifecycleApdu(card, 'TERMINATE_CARD', encodeTerminateCard());
+    await card.update({ cardStatus: 'REVOKED' });
+    return card;
+  }
+
+  throw new AppError('Unsupported target card status', 400, 'INVALID_REQUEST');
+}
+
 export async function verifyCardPin(cardId: string, pin: string) {
   const card = await findCardOrThrow(cardId);
   const sessionId = await ensureAppletSelected(card);
@@ -260,34 +449,7 @@ export async function verifyCardPin(cardId: string, pin: string) {
     };
   }
 
-  if (sw.code === 'WRONG_PIN') {
-    const remaining = sw.attemptsRemaining ?? Math.max(0, card.pinAttemptsRemaining - 1);
-    await card.update({
-      pinAttemptsRemaining: remaining,
-      pinBlocked: remaining === 0,
-      ...(remaining === 0 ? { cardStatus: 'BLOCKED' as const } : {}),
-    });
-    throw new AppError(sw.message, 401, 'WRONG_PIN', {
-      statusWord: sw.statusWord,
-      attemptsRemaining: remaining,
-      pinBlocked: remaining === 0,
-    });
-  }
-
-  if (sw.code === 'PIN_BLOCKED') {
-    await card.update({
-      pinBlocked: true,
-      pinAttemptsRemaining: 0,
-      cardStatus: 'BLOCKED',
-    });
-    throw new AppError(sw.message, 423, 'PIN_BLOCKED', {
-      statusWord: sw.statusWord,
-      attemptsRemaining: 0,
-      pinBlocked: true,
-    });
-  }
-
-  throw new AppError(sw.message, sw.httpStatus, sw.code, { statusWord: sw.statusWord });
+  return handleCardCommandFailure(card, sw);
 }
 
 export async function changeCardPin(cardId: string, oldPin: string, newPin: string) {
@@ -321,28 +483,7 @@ export async function changeCardPin(cardId: string, oldPin: string, newPin: stri
     };
   }
 
-  if (sw.code === 'WRONG_PIN') {
-    const remaining = sw.attemptsRemaining ?? Math.max(0, card.pinAttemptsRemaining - 1);
-    await card.update({
-      pinAttemptsRemaining: remaining,
-      pinBlocked: remaining === 0,
-    });
-    throw new AppError(sw.message, 401, 'WRONG_PIN', {
-      statusWord: sw.statusWord,
-      attemptsRemaining: remaining,
-    });
-  }
-
-  if (sw.code === 'PIN_BLOCKED') {
-    await card.update({
-      pinBlocked: true,
-      pinAttemptsRemaining: 0,
-      cardStatus: 'BLOCKED',
-    });
-    throw new AppError(sw.message, 423, 'PIN_BLOCKED', { statusWord: sw.statusWord });
-  }
-
-  throw new AppError(sw.message, sw.httpStatus, sw.code, { statusWord: sw.statusWord });
+  return handleCardCommandFailure(card, sw);
 }
 
 export async function getCardPinStatus(cardId: string) {

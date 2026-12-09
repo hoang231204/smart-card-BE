@@ -6,6 +6,7 @@ import {
   findCardOrThrow,
   issueCard,
   terminateCardSession,
+  updateCardStatus,
 } from '../../services/card.service';
 import { simulatorClient } from '../../services/simulator.client';
 import { serializeCard } from '../client/card.controller';
@@ -22,7 +23,6 @@ export {
 
 export async function handleUpdateCardStatus(req: Request, res: Response): Promise<void> {
   const cardId = String(req.params.id);
-  const card = await findCardOrThrow(cardId);
   const { status, action } = req.body as {
     status?: CardStatus;
     action?: 'SUSPEND' | 'REACTIVATE' | 'REVOKE';
@@ -38,16 +38,8 @@ export async function handleUpdateCardStatus(req: Request, res: Response): Promi
   if (!nextStatus || !['ACTIVE', 'BLOCKED', 'REVOKED'].includes(nextStatus)) {
     throw new AppError('status must be ACTIVE, BLOCKED, or REVOKED', 400, 'INVALID_REQUEST');
   }
-  if (card.cardStatus === 'REVOKED' && nextStatus !== 'REVOKED') {
-    throw new AppError('Revoked card cannot be reactivated', 409, 'CARD_REVOKED');
-  }
 
-  if (nextStatus === 'REVOKED' && card.simulatorSessionId) {
-    await simulatorClient.terminateSession(card.simulatorSessionId).catch(() => undefined);
-    await card.update({ cardStatus: 'REVOKED', simulatorStatus: 'TERMINATED' });
-  } else {
-    await card.update({ cardStatus: nextStatus });
-  }
+  const card = await updateCardStatus(cardId, nextStatus);
 
   res.status(200).json({
     success: true,

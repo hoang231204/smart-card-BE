@@ -19,6 +19,7 @@ export function assertCardOwnershipIfStudent(req: Request, cardStudentId: string
 
 export interface SerializedCard {
   cardId: string;
+  cardNumber: string;
   studentId: string;
   appletAid: string;
   publicKeyHex: string | null;
@@ -36,6 +37,7 @@ export interface SerializedCard {
 export function serializeCard(card: Card): SerializedCard {
   return {
     cardId: card.cardId,
+    cardNumber: card.cardNumber,
     studentId: card.studentId,
     appletAid: card.appletAid,
     publicKeyHex: card.publicKeyHex,
