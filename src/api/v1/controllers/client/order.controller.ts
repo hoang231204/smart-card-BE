@@ -1,7 +1,20 @@
 import { Request, Response } from 'express';
-import { WhereOptions } from 'sequelize';
+import { Op, WhereOptions } from 'sequelize';
 import { AppError } from '../../middlewares/errorHandler';
 import { Order } from '../../models';
+import { getDataInPageAndFields, getPayload } from '../../utils/queryPagination';
+
+const ORDER_LIST_SCHEMA = {
+  properties: {
+    status: 'status',
+    studentId: 'studentId',
+    staffId: 'staffId',
+    orderCode: 'orderCode',
+    description: 'description',
+  },
+  intArgs: ['staffId'],
+  allowedSortFields: ['id', 'orderCode', 'totalAmount', 'status', 'createdAt', 'updatedAt'],
+};
 
 function serializeOrder(order: Order) {
   return {
@@ -17,37 +30,64 @@ function serializeOrder(order: Order) {
   };
 }
 
+/**
+ * GET /api/v1/admin/orders & GET /api/v1/orders
+ * Supports pagination (page, per_page), filtering (query params & filtered=field|val),
+ * keyword search (search), date range (fromDate, toDate), sorting (sort),
+ * field selection (fields), and data_field toggle.
+ */
 export async function listOrders(req: Request, res: Response): Promise<void> {
-  const { status, studentId } = req.query as { status?: string; studentId?: string };
-  const where: WhereOptions = {};
+  const payload = getPayload(req.query as Record<string, unknown>, ORDER_LIST_SCHEMA.properties, {
+    intArgs: ORDER_LIST_SCHEMA.intArgs,
+  });
+
+  const extraFilters: WhereOptions[] = [];
 
   if (req.user?.role === 'STUDENT') {
     if (!req.user.studentId) {
       throw new AppError('Student profile not linked to this account', 403, 'FORBIDDEN');
     }
-    where.studentId = req.user.studentId;
-  } else if (studentId) {
-    where.studentId = studentId;
+    extraFilters.push({ studentId: req.user.studentId });
   }
 
-  if (
-    status === 'PENDING' ||
-    status === 'PAID' ||
-    status === 'FAILED' ||
-    status === 'CANCELLED'
-  ) {
-    where.status = status;
+  const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+  if (search) {
+    extraFilters.push({
+      [Op.or]: [
+        { orderCode: { [Op.like]: `%${search}%` } },
+        { description: { [Op.like]: `%${search}%` } },
+      ],
+    });
   }
 
-  const orders = await Order.findAll({
-    where,
-    order: [['createdAt', 'DESC']],
+  const fromDate = typeof req.query.fromDate === 'string' ? req.query.fromDate : undefined;
+  const toDate = typeof req.query.toDate === 'string' ? req.query.toDate : undefined;
+  if (fromDate || toDate) {
+    const dateCond: Record<symbol, Date> = {};
+    if (fromDate) dateCond[Op.gte] = new Date(fromDate);
+    if (toDate) dateCond[Op.lte] = new Date(toDate);
+    extraFilters.push({ createdAt: dateCond });
+  }
+
+  const additionFilter: WhereOptions | undefined =
+    extraFilters.length === 0
+      ? undefined
+      : extraFilters.length === 1
+        ? extraFilters[0]
+        : { [Op.and]: extraFilters };
+
+  const ret = await getDataInPageAndFields({
+    model: Order,
+    modelName: 'orders',
+    payload,
+    requestQuery: req.query as Record<string, unknown>,
+    toDictFunc: serializeOrder,
+    additionFilter,
+    extraSort: req.query.sort ? undefined : ['-createdAt'],
+    allowedSortFields: ORDER_LIST_SCHEMA.allowedSortFields,
   });
 
-  res.status(200).json({
-    success: true,
-    data: orders.map(serializeOrder),
-  });
+  res.status(200).json(ret);
 }
 
 export async function createOrder(req: Request, res: Response): Promise<void> {
