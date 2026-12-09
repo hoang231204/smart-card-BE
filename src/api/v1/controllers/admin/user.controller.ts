@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import { Request, Response } from 'express';
 import { Op } from 'sequelize';
 import { AppError } from '../../middlewares/errorHandler';
+import { findRoleByName } from '../../middlewares/admin/requirePermission.middleware';
 import { Order, Transaction, User } from '../../models';
 
 type AdminRole = 'ADMIN' | 'OPERATOR';
@@ -11,6 +12,7 @@ function serializeAdminUser(user: User) {
     id: Number(user.id),
     username: user.username,
     role: user.role as AdminRole,
+    roleId: user.roleId !== null && user.roleId !== undefined ? Number(user.roleId) : null,
     isActive: Boolean(user.isActive),
     createdAt: user.createdAt,
   };
@@ -66,10 +68,12 @@ export async function createAdminUser(req: Request, res: Response): Promise<void
   }
 
   const passwordHash = await bcrypt.hash(password, 10);
+  const matchedRole = await findRoleByName(role);
   const created = await User.create({
     username: trimmedUsername,
     passwordHash,
     role,
+    roleId: matchedRole ? Number(matchedRole.id) : null,
     isActive: true,
   });
 
@@ -99,9 +103,11 @@ export async function updateAdminUser(req: Request, res: Response): Promise<void
     throw new AppError('password must be at least 6 characters', 400, 'INVALID_REQUEST');
   }
 
-  const updates: Partial<{ role: AdminRole; passwordHash: string }> = {};
+  const updates: Partial<{ role: AdminRole; roleId: number | null; passwordHash: string }> = {};
   if (role) {
     updates.role = role;
+    const matchedRole = await findRoleByName(role);
+    updates.roleId = matchedRole ? Number(matchedRole.id) : null;
   }
   if (password && password.length >= 6) {
     updates.passwordHash = await bcrypt.hash(password, 10);

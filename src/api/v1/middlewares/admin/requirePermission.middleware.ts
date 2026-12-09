@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
+import { Op, col, fn, where } from 'sequelize';
 import { Role, User } from '../../models';
 import { AppError } from '../errorHandler';
 
@@ -33,16 +34,36 @@ export const ADMIN_PERMISSIONS = [
 
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
 
-const DEFAULT_OPERATOR_PERMISSIONS = new Set<string>([
-  'student_view',
-  'card_view',
-  'card_edit',
-  'wallet_view',
-  'order_view',
-  'order_create',
-  'payment_create',
-  'transaction_view',
-]);
+/**
+ * Finds the active Role row matching a role name (case-insensitive, e.g. 'OPERATOR' -> 'operator').
+ */
+export async function findRoleByName(roleName: string): Promise<Role | null> {
+  return Role.findOne({
+    where: {
+      [Op.and]: [
+        { deleted: false },
+        where(fn('LOWER', col('title')), roleName.trim().toLowerCase()),
+      ],
+    },
+  });
+}
+
+/**
+ * Resolves the active Role row for a user:
+ * 1. Explicit `user.roleId` if assigned.
+ * 2. Otherwise matches a non-deleted Role whose `LOWER(title) = LOWER(user.role)`
+ *    (so accounts created before roles existed still obey the Roles permission matrix).
+ */
+export async function resolveUserRoleRecord(user: User): Promise<Role | null> {
+  if (user.roleId) {
+    const byId = await Role.findOne({
+      where: { id: user.roleId, deleted: false },
+    });
+    if (byId) return byId;
+  }
+
+  return findRoleByName(user.role);
+}
 
 export function requirePermission(permission: AdminPermission | string) {
   return async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
@@ -58,11 +79,9 @@ export function requirePermission(permission: AdminPermission | string) {
         return;
       }
 
-      if (user.roleId) {
-        const assignedRole = await Role.findOne({
-          where: { id: user.roleId, deleted: false },
-        });
-        const permissions = Array.isArray(assignedRole?.permissions)
+      const assignedRole = await resolveUserRoleRecord(user);
+      if (assignedRole) {
+        const permissions = Array.isArray(assignedRole.permissions)
           ? assignedRole.permissions
           : [];
 
@@ -81,12 +100,8 @@ export function requirePermission(permission: AdminPermission | string) {
         return;
       }
 
-      // Backward compatibility for accounts without an explicit Role row assigned yet
+      // Only fall back when the `roles` table has no matching role row at all
       if (user.role === 'ADMIN') {
-        next();
-        return;
-      }
-      if (user.role === 'OPERATOR' && DEFAULT_OPERATOR_PERMISSIONS.has(permission)) {
         next();
         return;
       }
