@@ -43,6 +43,11 @@ export async function listStudents(_req: Request, res: Response): Promise<void> 
         username: user?.username ?? student.studentId.toLowerCase(),
         fullName: profile.fullName ?? student.studentId,
         email: profile.email ?? `${student.studentId.toLowerCase()}@university.edu.vn`,
+        phone: profile.phone ?? '',
+        hometown: profile.hometown ?? '',
+        permanentAddress: profile.permanentAddress ?? '',
+        fatherName: profile.fatherName ?? '',
+        motherName: profile.motherName ?? '',
         faculty: profile.faculty ?? '',
         major: profile.major ?? '',
         className: profile.className ?? '',
@@ -65,6 +70,11 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
     studentCode,
     fullName,
     email = '',
+    phone = '',
+    hometown = '',
+    permanentAddress = '',
+    fatherName = '',
+    motherName = '',
     faculty = '',
     major = '',
     className = '',
@@ -77,6 +87,11 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
     studentCode?: string;
     fullName?: string;
     email?: string;
+    phone?: string;
+    hometown?: string;
+    permanentAddress?: string;
+    fatherName?: string;
+    motherName?: string;
     faculty?: string;
     major?: string;
     className?: string;
@@ -108,6 +123,11 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
   const profilePayload: StudentProfilePayload = {
     fullName: fullName.trim(),
     email: email.trim(),
+    phone: phone.trim(),
+    hometown: hometown.trim(),
+    permanentAddress: permanentAddress.trim(),
+    fatherName: fatherName.trim(),
+    motherName: motherName.trim(),
     faculty: faculty.trim(),
     major: major.trim(),
     className: className.trim(),
@@ -180,6 +200,14 @@ export async function updateStudent(req: Request, res: Response): Promise<void> 
   const nextProfile: StudentProfilePayload = {
     fullName: body.fullName !== undefined ? body.fullName.trim() : current.fullName,
     email: body.email !== undefined ? body.email.trim() : (current.email ?? ''),
+    phone: body.phone !== undefined ? body.phone.trim() : (current.phone ?? ''),
+    hometown: body.hometown !== undefined ? body.hometown.trim() : (current.hometown ?? ''),
+    permanentAddress:
+      body.permanentAddress !== undefined
+        ? body.permanentAddress.trim()
+        : (current.permanentAddress ?? ''),
+    fatherName: body.fatherName !== undefined ? body.fatherName.trim() : (current.fatherName ?? ''),
+    motherName: body.motherName !== undefined ? body.motherName.trim() : (current.motherName ?? ''),
     faculty: body.faculty !== undefined ? body.faculty.trim() : (current.faculty ?? ''),
     major: body.major !== undefined ? body.major.trim() : (current.major ?? ''),
     className: body.className !== undefined ? body.className.trim() : (current.className ?? ''),

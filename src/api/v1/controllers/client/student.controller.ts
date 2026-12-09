@@ -8,6 +8,11 @@ import { decodeCardStatus, encodeGetCardStatus } from '../../utils/apduCodec';
 export interface StudentProfilePayload {
   fullName: string;
   email?: string;
+  phone?: string;
+  hometown?: string;
+  permanentAddress?: string;
+  fatherName?: string;
+  motherName?: string;
   faculty?: string;
   major?: string;
   className?: string;
