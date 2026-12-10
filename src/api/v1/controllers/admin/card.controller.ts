@@ -5,10 +5,12 @@ import { CardStatus } from '../../models/Card';
 import {
   findCardOrThrow,
   issueCard,
+  reissueCard,
   retryProvisionCard,
   terminateCardSession,
   updateCardStatus,
 } from '../../services/card.service';
+import { extractClientIp } from '../../utils/vnpay.util';
 import { simulatorClient } from '../../services/simulator.client';
 import { serializeCard } from '../client/card.controller';
 
@@ -117,4 +119,28 @@ export async function handleTerminateSession(req: Request, res: Response): Promi
   const cardId = String(req.params.id);
   const result = await terminateCardSession(cardId);
   res.status(200).json({ success: true, data: result });
+}
+
+/**
+ * POST /api/v1/admin/cards/:id/reissue
+ * UC12: Revoke/terminate old card and provision a brand-new replacement card.
+ */
+export async function handleReissueCard(req: Request, res: Response): Promise<void> {
+  const oldCardId = String(req.params.id);
+  const { reason, initialPin } = (req.body ?? {}) as {
+    reason?: string;
+    initialPin?: string;
+  };
+
+  const result = await reissueCard({
+    oldCardId,
+    reason: reason?.trim() || 'CARD_REPLACEMENT',
+    initialPin: initialPin || undefined,
+    actorUserId: req.user?.userId ?? null,
+    actorUsername: req.user?.username ?? null,
+    actorRole: req.user?.role ?? null,
+    ipAddr: extractClientIp(req),
+  });
+
+  res.status(201).json({ success: true, data: result });
 }

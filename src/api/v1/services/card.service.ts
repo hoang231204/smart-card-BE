@@ -37,6 +37,7 @@ import { encryptProfile } from '../utils/aesCrypto';
 import { safeDecryptProfile, type StudentProfilePayload } from '../controllers/client/student.controller';
 import { uncompressedPublicKeyToPem } from '../utils/ecdsaCrypto';
 import { ensureAppletSelected, sendApduCommand } from './apdu.service';
+import { recordAuditEvent } from './audit.service';
 import { ResetMode, simulatorClient, SimulatorError } from './simulator.client';
 
 export function mapAppletStateToCardStatus(state: number, fallback: CardStatus): CardStatus {
@@ -94,6 +95,18 @@ async function handleCardCommandFailure(card: Card, sw: ParsedStatusWord): Promi
       pinBlocked: remaining === 0,
       ...(remaining === 0 ? { cardStatus: 'BLOCKED' as const } : {}),
     });
+    void recordAuditEvent({
+      action: remaining === 0 ? 'PIN_BLOCKED' : 'PIN_VERIFICATION_FAILED',
+      severity: remaining === 0 ? 'HIGH' : 'MEDIUM',
+      result: 'FAILED',
+      studentId: card.studentId,
+      cardId: card.cardId,
+      description:
+        remaining === 0
+          ? `Thẻ ${card.cardNumber} bị khóa PIN sau 3 lần nhập sai.`
+          : `Nhập sai PIN trên thẻ ${card.cardNumber} (còn ${remaining} lần thử).`,
+      metadata: { attemptsRemaining: remaining, statusWord: sw.statusWord },
+    });
     throw new AppError(sw.message, 401, 'WRONG_PIN', {
       statusWord: sw.statusWord,
       attemptsRemaining: remaining,
@@ -106,6 +119,15 @@ async function handleCardCommandFailure(card: Card, sw: ParsedStatusWord): Promi
       pinBlocked: true,
       pinAttemptsRemaining: 0,
       cardStatus: 'BLOCKED',
+    });
+    void recordAuditEvent({
+      action: 'PIN_BLOCKED',
+      severity: 'HIGH',
+      result: 'FAILED',
+      studentId: card.studentId,
+      cardId: card.cardId,
+      description: `Thẻ ${card.cardNumber} đang bị khóa PIN (${sw.statusWord}).`,
+      metadata: { statusWord: sw.statusWord },
     });
     throw new AppError(sw.message, 423, sw.code, {
       statusWord: sw.statusWord,
@@ -455,6 +477,15 @@ async function executeProvisionPipeline(params: {
     }
 
     const baseMessage = err instanceof Error ? err.message : 'Card provisioning failed';
+    void recordAuditEvent({
+      action: 'PROVISIONING_FAILED',
+      severity: 'HIGH',
+      result: 'FAILED',
+      studentId: card.studentId,
+      cardId: card.cardId,
+      description: `Phát hành thẻ ${card.cardNumber} dừng ở bước ${currentStep}: ${baseMessage}`,
+      metadata: { failedStep: currentStep, appletAid: card.appletAid },
+    });
     const baseStatus = err instanceof AppError ? err.statusCode : 502;
     const baseCode = err instanceof AppError ? err.code : 'PROVISIONING_FAILED';
     const prevDetails =
@@ -694,12 +725,26 @@ export async function updateCardStatus(cardId: string, nextStatus: CardStatus) {
       );
     }
     await card.update({ cardStatus: 'SUSPENDED' });
+    void recordAuditEvent({
+      action: 'CARD_SUSPENDED',
+      severity: 'HIGH',
+      studentId: card.studentId,
+      cardId: card.cardId,
+      description: `Tạm dừng thẻ ${card.cardNumber}.`,
+    });
     return card;
   }
 
   if (nextStatus === 'BLOCKED') {
     await trySendLifecycleApdu(card, 'BLOCK_CARD', encodeBlockCard());
     await card.update({ cardStatus: 'BLOCKED' });
+    void recordAuditEvent({
+      action: 'CARD_BLOCKED',
+      severity: 'HIGH',
+      studentId: card.studentId,
+      cardId: card.cardId,
+      description: `Khóa cứng thẻ ${card.cardNumber} (BLOCKED).`,
+    });
     return card;
   }
 
@@ -719,6 +764,13 @@ export async function updateCardStatus(cardId: string, nextStatus: CardStatus) {
       pinBlocked: false,
       pinAttemptsRemaining: 3,
     });
+    void recordAuditEvent({
+      action: 'CARD_REACTIVATED',
+      severity: 'MEDIUM',
+      studentId: card.studentId,
+      cardId: card.cardId,
+      description: `Mở khóa / kích hoạt lại thẻ ${card.cardNumber}.`,
+    });
     return card;
   }
 
@@ -732,6 +784,13 @@ export async function updateCardStatus(cardId: string, nextStatus: CardStatus) {
     }
     await trySendLifecycleApdu(card, 'TERMINATE_CARD', encodeTerminateCard());
     await card.update({ cardStatus: 'REVOKED' });
+    void recordAuditEvent({
+      action: 'CARD_TERMINATED',
+      severity: 'CRITICAL',
+      studentId: card.studentId,
+      cardId: card.cardId,
+      description: `Thu hồi vĩnh viễn thẻ ${card.cardNumber} (REVOKED/TERMINATED).`,
+    });
     return card;
   }
 
@@ -1087,5 +1146,85 @@ export async function updateCardPhotoAndDb(params: {
     photoCleared: !normalizedPhoto,
     photoBytes,
     profileSyncStatus: 'SYNCED' as const,
+  };
+}
+
+/**
+ * UC12: Reissue replacement card (lost / damaged / PIN blocked).
+ * 1. Revokes & terminates the old card (preserving old publicKey & history — never overwrites).
+ * 2. Issues a brand-new Card Record with new cardId, cardNumber, appletAid, ECDSA keypair, mustChangePin=true.
+ * 3. Records CARD_TERMINATED + KEY_ROTATION audit events.
+ */
+export async function reissueCard(params: {
+  oldCardId: string;
+  reason?: string;
+  initialPin?: string;
+  actorUserId?: number | null;
+  actorUsername?: string | null;
+  actorRole?: string | null;
+  ipAddr?: string | null;
+}) {
+  const { oldCardId, reason = 'CARD_REPLACEMENT', initialPin, actorUserId, actorUsername, actorRole, ipAddr } = params;
+  const oldCard = await findCardOrThrow(oldCardId);
+
+  if (oldCard.cardStatus === 'PENDING') {
+    throw new AppError(
+      'Thẻ đang ở trạng thái PENDING, hãy dùng chức năng Thử cấp lại (Retry Provision) thay vì cấp lại thẻ mới.',
+      409,
+      'INVALID_STATE_TRANSITION'
+    );
+  }
+
+  // 1. Suspend & terminate old card if not already REVOKED (preserving its publicKeyPem for historical audits)
+  if (oldCard.cardStatus !== 'REVOKED') {
+    await oldCard.update({ cardStatus: 'SUSPENDED' });
+    await trySendLifecycleApdu(oldCard, 'TERMINATE_CARD', encodeTerminateCard()).catch(() => false);
+    await oldCard.update({ cardStatus: 'REVOKED' });
+
+    void recordAuditEvent({
+      action: 'CARD_TERMINATED',
+      severity: 'CRITICAL',
+      actorUserId,
+      actorUsername,
+      actorRole,
+      studentId: oldCard.studentId,
+      cardId: oldCard.cardId,
+      ipAddr,
+      description: `Thu hồi thẻ cũ ${oldCard.cardNumber} để cấp lại thẻ mới (lý do: ${reason}).`,
+      metadata: { reason, oldCardNumber: oldCard.cardNumber },
+    });
+  }
+
+  // 2. Provision a brand-new Card Record with a fresh ECDSA P-256 keypair
+  const newCard = await issueCard({
+    studentId: oldCard.studentId,
+    initialPin: initialPin || undefined,
+  });
+
+  // 3. Record KEY_ROTATION audit event linking old -> new card
+  void recordAuditEvent({
+    action: 'KEY_ROTATION',
+    severity: 'HIGH',
+    actorUserId,
+    actorUsername,
+    actorRole,
+    studentId: oldCard.studentId,
+    cardId: newCard.cardId,
+    ipAddr,
+    description: `Cấp lại thẻ mới ${newCard.cardNumber} thay thế thẻ ${oldCard.cardNumber} (lý do: ${reason}).`,
+    metadata: {
+      reason,
+      oldCardId: oldCard.cardId,
+      oldCardNumber: oldCard.cardNumber,
+      newCardId: newCard.cardId,
+      newCardNumber: newCard.cardNumber,
+    },
+  });
+
+  return {
+    oldCardId: oldCard.cardId,
+    oldCardNumber: oldCard.cardNumber,
+    oldCardStatus: 'REVOKED',
+    newCard,
   };
 }

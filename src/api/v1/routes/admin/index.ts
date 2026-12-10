@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import apduLogRoutes from './apduLog.routes';
+import auditLogRoutes from './auditLog.routes';
 import authRoutes from './auth.routes';
 import cardRoutes from './card.routes';
 import healthRoutes from './health.routes';
@@ -18,6 +19,7 @@ router.use('/auth', authRoutes);
 router.use('/users', userRoutes);
 router.use('/roles', roleRoutes);
 router.use('/apdu-logs', apduLogRoutes);
+router.use('/audit-logs', auditLogRoutes);
 router.use('/students', studentRoutes);
 router.use('/cards', cardRoutes);
 router.use('/wallets', walletRoutes);

@@ -11,6 +11,7 @@ import {
 } from '../utils/apduCodec';
 import { randomHex, sha256Hex, verifyTransactionSignature } from '../utils/ecdsaCrypto';
 import { ensureAppletSelected, sendApduCommand } from './apdu.service';
+import { recordAuditEvent } from './audit.service';
 import { verifyCardPin } from './card.service';
 
 const DEFAULT_CHALLENGE_TTL_SECONDS = 120;
@@ -266,6 +267,17 @@ export async function confirmPayment(params: {
       failureReason: 'ECDSA secp256r1 signature verification failed',
     });
 
+    void recordAuditEvent({
+      action: 'SIGNATURE_VERIFICATION_FAILED',
+      severity: 'CRITICAL',
+      result: 'FAILED',
+      actorUserId,
+      studentId: card.studentId,
+      cardId: card.cardId,
+      description: `Xác minh chữ ký ECDSA P-256 thất bại cho payment ${paymentId}.`,
+      metadata: { paymentId, orderId: Number(challenge.orderId) },
+    });
+
     throw new AppError(
       'Transaction signature verification failed',
       400,
@@ -304,6 +316,16 @@ export async function confirmPayment(params: {
 
     // Anti-replay counter check: counter MUST be strictly greater than lastCounter
     if (decodedSig.counter <= Number(lockedCard.lastCounter)) {
+      void recordAuditEvent({
+        action: 'COUNTER_ROLLBACK_DETECTED',
+        severity: 'CRITICAL',
+        result: 'FAILED',
+        actorUserId,
+        studentId: lockedCard.studentId,
+        cardId: lockedCard.cardId,
+        description: `Phát hiện bất thường counter trên thẻ ${lockedCard.cardNumber}: incoming=${decodedSig.counter} <= last=${lockedCard.lastCounter}.`,
+        metadata: { paymentId, incomingCounter: decodedSig.counter, lastCounter: Number(lockedCard.lastCounter) },
+      });
       throw new AppError(
         `Phát hiện bất thường counter (replay/rollback): card counter (${decodedSig.counter}) <= lastCounter (${lockedCard.lastCounter})`,
         409,

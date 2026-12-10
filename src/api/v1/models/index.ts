@@ -1,5 +1,6 @@
 import { sequelize } from '../../../config/database';
 import { ApduLog } from './ApduLog';
+import { AuditLog } from './AuditLog';
 import { Card } from './Card';
 import { DepositOrder } from './DepositOrder';
 import { LedgerEntry } from './LedgerEntry';
@@ -81,5 +82,6 @@ export {
   Transaction,
   LedgerEntry,
   DepositOrder,
+  AuditLog,
   ApduLog,
 };
