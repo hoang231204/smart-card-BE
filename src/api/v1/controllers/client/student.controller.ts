@@ -34,6 +34,40 @@ export function safeDecryptProfile(student: Student): StudentProfilePayload {
 }
 
 /**
+ * GET /api/v1/students/me
+ * Returns basic profile info + photoBase64 for the authenticated student
+ * without requiring an active card or PIN verification (for app header/home).
+ */
+export async function getMyStudentProfile(req: Request, res: Response): Promise<void> {
+  const studentId = req.user?.studentId;
+  if (!studentId) {
+    throw new AppError('Student profile not linked to this account', 403, 'FORBIDDEN');
+  }
+
+  const student = await Student.findByPk(studentId);
+  if (!student) {
+    throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+
+  const profile = safeDecryptProfile(student);
+
+  res.status(200).json({
+    success: true,
+    data: {
+      studentId: student.studentId,
+      fullName: profile.fullName || student.studentId,
+      email: profile.email ?? '',
+      faculty: profile.faculty ?? '',
+      major: profile.major ?? '',
+      className: profile.className ?? '',
+      academicYear: profile.academicYear ?? '',
+      status: profile.status ?? 'ACTIVE',
+      photoBase64: student.photoBase64 ?? null,
+    },
+  });
+}
+
+/**
  * GET /api/v1/client/students/:studentId/profile
  * Verifies the student's active smart card is PIN-validated (validated = 1)
  * via GET_CARD_STATUS before decrypting AES-256-GCM profile data.
