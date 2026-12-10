@@ -9,7 +9,7 @@ import {
 import { sequelize } from '../../../config/database';
 import { Student } from './Student';
 
-export type CardStatus = 'INIT' | 'ACTIVE' | 'BLOCKED' | 'REVOKED';
+export type CardStatus = 'PENDING' | 'ACTIVE' | 'SUSPENDED' | 'BLOCKED' | 'REVOKED';
 export type SimulatorStatus = 'READY' | 'APPLET_INSTALLED' | 'ACTIVE' | 'TERMINATED';
 
 export class Card extends Model<
@@ -74,9 +74,9 @@ Card.init(
       field: 'last_counter',
     },
     cardStatus: {
-      type: DataTypes.ENUM('INIT', 'ACTIVE', 'BLOCKED', 'REVOKED'),
+      type: DataTypes.ENUM('PENDING', 'ACTIVE', 'SUSPENDED', 'BLOCKED', 'REVOKED'),
       allowNull: false,
-      defaultValue: 'INIT',
+      defaultValue: 'PENDING',
       field: 'card_status',
     },
     pinBlocked: {

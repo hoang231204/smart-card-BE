@@ -34,7 +34,7 @@ export function mapAppletStateToCardStatus(state: number, fallback: CardStatus):
   switch (state) {
     case 0: // UNINITIALIZED
     case 1: // INITIALIZED
-      return 'INIT';
+      return 'PENDING';
     case 2: // ACTIVE
       return 'ACTIVE';
     case 3: // BLOCKED
@@ -43,6 +43,37 @@ export function mapAppletStateToCardStatus(state: number, fallback: CardStatus):
       return 'REVOKED';
     default:
       return fallback;
+  }
+}
+
+function assertBackendCardUsable(card: Card): void {
+  if (card.cardStatus === 'REVOKED') {
+    throw new AppError(
+      'Card has been permanently revoked/terminated. Please issue a new card.',
+      409,
+      'CARD_REVOKED'
+    );
+  }
+  if (card.cardStatus === 'SUSPENDED') {
+    throw new AppError(
+      'Card is temporarily suspended in backend.',
+      403,
+      'CARD_SUSPENDED'
+    );
+  }
+  if (card.cardStatus === 'BLOCKED' || card.pinBlocked) {
+    throw new AppError(
+      'Card is blocked due to PIN lock or admin block.',
+      423,
+      'CARD_BLOCKED'
+    );
+  }
+  if (card.cardStatus === 'PENDING') {
+    throw new AppError(
+      'Card is still pending provisioning and not yet active.',
+      409,
+      'CARD_PENDING'
+    );
   }
 }
 
@@ -409,9 +440,9 @@ async function executeProvisionPipeline(params: {
       photoBytes,
     };
   } catch (err) {
-    // Keep card in INIT (PENDING) state so Admin can retry from the exact failed step
+    // Keep card in PENDING state so Admin can retry from the exact failed step
     if (card.cardStatus !== 'ACTIVE') {
-      await card.update({ cardStatus: 'INIT' }).catch(() => undefined);
+      await card.update({ cardStatus: 'PENDING' }).catch(() => undefined);
     }
 
     const baseMessage = err instanceof Error ? err.message : 'Card provisioning failed';
@@ -460,7 +491,7 @@ export async function issueCard(params: {
 
   const cardId = uuidv4();
 
-  // Persist initial card row (INIT / PENDING) so APDU logs & retry can reference cardId
+  // Persist initial card row (PENDING) so APDU logs & retry can reference cardId
   let card: Card | null = null;
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const cardNumber = await generateNextCardNumber();
@@ -471,7 +502,7 @@ export async function issueCard(params: {
         studentId,
         appletAid: normalizedAid,
         lastCounter: 0,
-        cardStatus: 'INIT',
+        cardStatus: 'PENDING',
         pinBlocked: false,
         pinAttemptsRemaining: 3,
         simulatorSessionId: null,
@@ -536,9 +567,19 @@ export async function scanCard(cardId: string) {
   });
   const cardStatus = decodeCardStatus(statusRes.raw.data);
 
-  const mappedStatus = mapAppletStateToCardStatus(cardStatus.state, card.cardStatus);
-  const nextStatus: CardStatus =
-    cardStatus.pinBlocked && mappedStatus !== 'REVOKED' ? 'BLOCKED' : mappedStatus;
+  // BE is the final source of truth:
+  // Never overwrite SUSPENDED or REVOKED back to ACTIVE even if Applet reports ACTIVE.
+  const mappedAppletStatus = mapAppletStateToCardStatus(cardStatus.state, card.cardStatus);
+  let nextStatus: CardStatus = card.cardStatus;
+  if (card.cardStatus === 'REVOKED' || card.cardStatus === 'SUSPENDED') {
+    nextStatus = card.cardStatus;
+  } else if (cardStatus.pinBlocked || mappedAppletStatus === 'BLOCKED') {
+    nextStatus = 'BLOCKED';
+  } else if (mappedAppletStatus === 'REVOKED') {
+    nextStatus = 'REVOKED';
+  } else {
+    nextStatus = mappedAppletStatus;
+  }
 
   await card.update({
     pinBlocked: cardStatus.pinBlocked,
@@ -564,7 +605,7 @@ export async function resetCard(cardId: string, mode: ResetMode = 'RESET_CARD') 
   const result = await simulatorClient.resetSession(card.simulatorSessionId, mode);
   await card.update({
     simulatorStatus: result.status,
-    ...(mode === 'RECREATE' ? { cardStatus: 'INIT' as const } : {}),
+    ...(mode === 'RECREATE' ? { cardStatus: 'PENDING' as const } : {}),
   });
 
   return {
@@ -619,36 +660,51 @@ async function trySendLifecycleApdu(
 }
 
 /**
- * Transitions card status following the Applet State Machine:
- * - BLOCKED: INITIALIZED / ACTIVE -> BLOCKED (via BLOCK_CARD)
- * - ACTIVE: BLOCKED -> ACTIVE/INIT (via UNBLOCK_CARD P1=00);
- *           TERMINATED (REVOKED) -> ACTIVE/INIT (via UNBLOCK_CARD P1=01, Admin only)
- * - REVOKED (TERMINATED): ACTIVE / BLOCKED -> TERMINATED (via TERMINATE_CARD)
+ * Transitions card business status in Backend (Section 5.2):
+ * PENDING -> ACTIVE -> (SUSPENDED / BLOCKED) -> REVOKED (permanent)
  */
 export async function updateCardStatus(cardId: string, nextStatus: CardStatus) {
   const card = await findCardOrThrow(cardId);
 
-  if (nextStatus === 'BLOCKED') {
-    if (card.cardStatus === 'REVOKED') {
+  if (card.cardStatus === 'REVOKED' && nextStatus !== 'REVOKED') {
+    throw new AppError(
+      'Revoked/terminated card cannot be reactivated. Please issue a new card record.',
+      409,
+      'CARD_REVOKED'
+    );
+  }
+
+  if (nextStatus === 'SUSPENDED') {
+    if (card.cardStatus === 'PENDING') {
       throw new AppError(
-        'Card is TERMINATED (REVOKED). Admin must unblock it before blocking.',
+        'Cannot suspend a PENDING card that has not finished provisioning.',
         409,
-        'CARD_TERMINATED'
+        'INVALID_STATE_TRANSITION'
       );
     }
+    await card.update({ cardStatus: 'SUSPENDED' });
+    return card;
+  }
+
+  if (nextStatus === 'BLOCKED') {
     await trySendLifecycleApdu(card, 'BLOCK_CARD', encodeBlockCard());
     await card.update({ cardStatus: 'BLOCKED' });
     return card;
   }
 
   if (nextStatus === 'ACTIVE') {
-    const fromTerminated = card.cardStatus === 'REVOKED';
-    if (card.cardStatus === 'BLOCKED' || fromTerminated) {
-      await trySendLifecycleApdu(card, 'UNBLOCK_CARD', encodeUnblockCard(fromTerminated));
+    if (card.cardStatus === 'PENDING') {
+      throw new AppError(
+        'Cannot activate a PENDING card directly. Complete or retry provisioning first.',
+        409,
+        'INVALID_STATE_TRANSITION'
+      );
     }
-    const resolvedStatus: CardStatus = card.publicKeyHex ? 'ACTIVE' : 'INIT';
+    if (card.cardStatus === 'BLOCKED') {
+      await trySendLifecycleApdu(card, 'UNBLOCK_CARD', encodeUnblockCard(false));
+    }
     await card.update({
-      cardStatus: resolvedStatus,
+      cardStatus: 'ACTIVE',
       pinBlocked: false,
       pinAttemptsRemaining: 3,
     });
@@ -656,9 +712,9 @@ export async function updateCardStatus(cardId: string, nextStatus: CardStatus) {
   }
 
   if (nextStatus === 'REVOKED') {
-    if (card.cardStatus === 'INIT') {
+    if (card.cardStatus === 'PENDING') {
       throw new AppError(
-        'Cannot terminate an unactivated (INIT) card directly. Activate or delete it instead.',
+        'Cannot terminate a PENDING card directly. Complete provisioning or delete it instead.',
         409,
         'INVALID_STATE_TRANSITION'
       );
@@ -673,6 +729,7 @@ export async function updateCardStatus(cardId: string, nextStatus: CardStatus) {
 
 export async function verifyCardPin(cardId: string, pin: string) {
   const card = await findCardOrThrow(cardId);
+  assertBackendCardUsable(card);
   const sessionId = await ensureAppletSelected(card);
 
   const { sw } = await sendApduCommand({
@@ -709,6 +766,7 @@ export async function changeCardPin(cardId: string, oldPin: string, newPin: stri
   }
 
   const card = await findCardOrThrow(cardId);
+  assertBackendCardUsable(card);
   const sessionId = await ensureAppletSelected(card);
 
   const { sw } = await sendApduCommand({

@@ -31,13 +31,17 @@ export async function handleUpdateCardStatus(req: Request, res: Response): Promi
 
   let nextStatus: CardStatus | undefined = status;
   if (!nextStatus && action) {
-    if (action === 'SUSPEND') nextStatus = 'BLOCKED';
+    if (action === 'SUSPEND') nextStatus = 'SUSPENDED';
     else if (action === 'REACTIVATE') nextStatus = 'ACTIVE';
     else if (action === 'REVOKE') nextStatus = 'REVOKED';
   }
 
-  if (!nextStatus || !['ACTIVE', 'BLOCKED', 'REVOKED'].includes(nextStatus)) {
-    throw new AppError('status must be ACTIVE, BLOCKED, or REVOKED', 400, 'INVALID_REQUEST');
+  if (!nextStatus || !['ACTIVE', 'SUSPENDED', 'BLOCKED', 'REVOKED'].includes(nextStatus)) {
+    throw new AppError(
+      'status must be ACTIVE, SUSPENDED, BLOCKED, or REVOKED',
+      400,
+      'INVALID_REQUEST'
+    );
   }
 
   const card = await updateCardStatus(cardId, nextStatus);
