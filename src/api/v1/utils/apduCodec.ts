@@ -170,19 +170,19 @@ export function encodeGetCounter(): string {
   return buildApdu(0x80, 0x32, 0x00, 0x00, undefined, 0x04);
 }
 
-/** 11. BLOCK_CARD: 80 13 00 00 */
+/** 11. BLOCK_CARD: 80 60 00 00 */
 export function encodeBlockCard(): string {
-  return buildApdu(0x80, 0x13, 0x00, 0x00);
+  return buildApdu(0x80, 0x60, 0x00, 0x00);
 }
 
-/** 12. UNBLOCK_CARD: 80 14 P1 00 (P1=00 from BLOCKED, P1=01 from TERMINATED by Admin) */
+/** 12. UNBLOCK_CARD: 80 61 P1 00 (P1=00 from BLOCKED, P1=01 from TERMINATED by Admin) */
 export function encodeUnblockCard(fromTerminated = false): string {
-  return buildApdu(0x80, 0x14, fromTerminated ? 0x01 : 0x00, 0x00);
+  return buildApdu(0x80, 0x61, fromTerminated ? 0x01 : 0x00, 0x00);
 }
 
-/** 13. TERMINATE_CARD: 80 15 00 00 */
+/** 13. TERMINATE_CARD: 80 62 00 00 */
 export function encodeTerminateCard(): string {
-  return buildApdu(0x80, 0x15, 0x00, 0x00);
+  return buildApdu(0x80, 0x62, 0x00, 0x00);
 }
 
 /**
@@ -505,7 +505,8 @@ export function parseStatusWord(statusWordRaw: string): ParsedStatusWord {
         ok: false,
         statusWord: sw,
         code: 'PIN_FORMAT_INVALID',
-        message: 'PIN format is invalid (must be 4-8 characters) (9A06).',
+        message:
+          'Mã PIN không hợp lệ (9A06): chỉ gồm chữ số, không trùng PIN cũ, không dùng số lặp (vd: 111111) hoặc số liên tiếp (vd: 123456, 654321).',
         httpStatus: 400,
       };
     case '9A07':
