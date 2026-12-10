@@ -1,7 +1,8 @@
 import { Transaction as SequelizeTx } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import { AppError } from '../middlewares/errorHandler';
-import { Card, LedgerEntry, Order, PaymentChallenge, sequelize, Transaction, Wallet } from '../models';
+import { Card, LedgerEntry, Order, PaymentChallenge, sequelize, Student, Transaction, Wallet } from '../models';
+import { safeDecryptProfile } from '../controllers/client/student.controller';
 import {
   buildSignTransactionPayload,
   decodeCardStatus,
@@ -40,6 +41,13 @@ export async function initiatePayment(params: {
   if (!card) {
     throw new AppError(`Card not found: ${cardId}`, 404, 'CARD_NOT_FOUND');
   }
+  if (order.studentId && order.studentId !== card.studentId) {
+    throw new AppError(
+      'Đơn hàng này thuộc về sinh viên khác, không thể khởi tạo thanh toán bằng thẻ này',
+      403,
+      'FORBIDDEN'
+    );
+  }
   if (card.cardStatus !== 'ACTIVE' || card.pinBlocked) {
     throw new AppError('Card is not active or PIN is blocked', 423, 'CARD_UNAVAILABLE');
   }
@@ -52,6 +60,11 @@ export async function initiatePayment(params: {
   }
   if (!card.publicKeyPem) {
     throw new AppError('Card has no registered ECDSA public key', 409, 'CARD_KEY_NOT_INITIALIZED');
+  }
+
+  const student = await Student.findByPk(card.studentId);
+  if (student && safeDecryptProfile(student).walletStatus === 'SUSPENDED') {
+    throw new AppError('Ví sinh viên đang bị tạm khóa, không thể thanh toán.', 423, 'WALLET_SUSPENDED');
   }
 
   const amount = Number(order.totalAmount);
@@ -142,18 +155,39 @@ export interface ConfirmPaymentResult {
 export async function confirmPayment(params: {
   paymentId: string;
   actorUserId: number;
+  requesterRole?: string;
+  requesterStudentId?: string | null;
   pin?: string;
   idempotencyKey?: string;
   /** Optional override for testing tampered payload / signature (TC05) */
   tamperedPayloadHex?: string;
 }): Promise<ConfirmPaymentResult> {
-  const { paymentId, actorUserId, pin, idempotencyKey, tamperedPayloadHex } = params;
+  const {
+    paymentId,
+    actorUserId,
+    requesterRole,
+    requesterStudentId,
+    pin,
+    idempotencyKey,
+    tamperedPayloadHex,
+  } = params;
   const normalizedKey = idempotencyKey?.trim() ? `pay:${idempotencyKey.trim()}` : null;
 
-  // Idempotency replay check: if this confirm was already processed, return the original receipt
+  // Idempotency replay check: enforce ownership BEFORE returning cached receipt
   if (normalizedKey) {
     const existingTx = await Transaction.findOne({ where: { idempotencyKey: normalizedKey } });
     if (existingTx) {
+      if (
+        requesterRole === 'STUDENT' &&
+        requesterStudentId &&
+        existingTx.studentId !== requesterStudentId
+      ) {
+        throw new AppError(
+          'Idempotency-Key không thuộc quyền sở hữu của bạn',
+          403,
+          'FORBIDDEN'
+        );
+      }
       const existingOrder = existingTx.orderId ? await Order.findByPk(existingTx.orderId) : null;
       return {
         transactionId: Number(existingTx.id),
@@ -312,6 +346,23 @@ export async function confirmPayment(params: {
     });
     if (!lockedCard) {
       throw new AppError('Card not found', 404, 'CARD_NOT_FOUND');
+    }
+    if (lockedCard.cardStatus !== 'ACTIVE' || lockedCard.pinBlocked) {
+      throw new AppError('Card is blocked or not active', 423, 'CARD_UNAVAILABLE');
+    }
+    if (lockedCard.mustChangePin) {
+      throw new AppError(
+        'Bạn cần đổi mã PIN mặc định (123456) trước khi thực hiện thanh toán.',
+        403,
+        'MUST_CHANGE_PIN'
+      );
+    }
+    if (lockedOrder.studentId && lockedOrder.studentId !== lockedCard.studentId) {
+      throw new AppError('Order belongs to another student', 403, 'FORBIDDEN');
+    }
+    const lockedStudent = await Student.findByPk(lockedCard.studentId, { transaction: t });
+    if (lockedStudent && safeDecryptProfile(lockedStudent).walletStatus === 'SUSPENDED') {
+      throw new AppError('Ví sinh viên đang bị tạm khóa, không thể thanh toán.', 423, 'WALLET_SUSPENDED');
     }
 
     // Anti-replay counter check: counter MUST be strictly greater than lastCounter

@@ -7,7 +7,7 @@ import {
   handleVnpayReturnRoute,
   verifyVnpayIpnWhitelist,
 } from '../../controllers/client/vnpay.controller';
-import { authenticateClient } from '../../middlewares/client/auth.middleware';
+import { authenticateJWT } from '../../middlewares/client/auth.middleware';
 
 const router = Router();
 
@@ -15,9 +15,9 @@ const router = Router();
 router.get('/return', handleVnpayReturnRoute);
 router.get('/ipn', verifyVnpayIpnWhitelist, handleVnpayIpnRoute);
 
-// Authenticated endpoints (Student / Admin / Operator)
-router.post('/create-deposit', authenticateClient, handleCreateVnpayDeposit);
-router.get('/status/:txnRef', authenticateClient, handleGetVnpayStatus);
-router.post('/reconcile', authenticateClient, handleManualReconcile);
+// Authenticated endpoints (Student / Admin / Operator — role enforced per controller)
+router.post('/create-deposit', authenticateJWT, handleCreateVnpayDeposit);
+router.get('/status/:txnRef', authenticateJWT, handleGetVnpayStatus);
+router.post('/reconcile', authenticateJWT, handleManualReconcile);
 
 export default router;

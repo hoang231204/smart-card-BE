@@ -31,43 +31,60 @@ export async function sendApduCommand(params: {
   const { sessionId, cardId = null, commandName, commandHex, throwOnCardError = true } = params;
 
   return sessionLock.runExclusive(sessionId, async () => {
-    try {
-      const raw = await simulatorClient.transmitApdu(sessionId, commandHex);
-      const sw = parseStatusWord(raw.statusWord);
+    let raw: TransmitApduResponse | null = null;
+    let lastErr: unknown = null;
 
-      await ApduLog.create({
-        sessionId,
-        cardId,
-        commandName,
-        commandHexMasked: maskSensitiveApdu(commandName, commandHex),
-        statusWord: raw.statusWord.toUpperCase().slice(0, 4),
-        executionTimeMs: raw.executionTimeMs ?? null,
-      });
-
-      if (throwOnCardError && !sw.ok) {
-        throw new AppError(sw.message, sw.httpStatus, sw.code, {
-          statusWord: sw.statusWord,
-          ...(sw.attemptsRemaining !== undefined
-            ? { attemptsRemaining: sw.attemptsRemaining }
-            : {}),
-        });
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        raw = await simulatorClient.transmitApdu(sessionId, commandHex);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (err instanceof SimulatorError && err.code === 'SESSION_BUSY' && attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
+          continue;
+        }
+        break;
       }
+    }
 
-      return { raw, sw };
-    } catch (err) {
-      if (err instanceof SimulatorError && err.code === 'SESSION_NOT_FOUND' && cardId) {
+    if (lastErr || !raw) {
+      if (lastErr instanceof SimulatorError && lastErr.code === 'SESSION_NOT_FOUND' && cardId) {
         await Card.update(
           { simulatorStatus: 'TERMINATED' },
           { where: { cardId } }
         );
         throw new AppError(
-          'Simulator session expired or was reset. Please re-issue or recreate session.',
+          'Simulator session expired or was reset. Please retry the operation.',
           404,
           'CARD_SESSION_EXPIRED'
         );
       }
-      throw err;
+      throw lastErr;
     }
+
+    const sw = parseStatusWord(raw.statusWord);
+
+    await ApduLog.create({
+      sessionId,
+      cardId,
+      commandName,
+      commandHexMasked: maskSensitiveApdu(commandName, commandHex),
+      statusWord: raw.statusWord.toUpperCase().slice(0, 4),
+      executionTimeMs: raw.executionTimeMs ?? null,
+    });
+
+    if (throwOnCardError && !sw.ok) {
+      throw new AppError(sw.message, sw.httpStatus, sw.code, {
+        statusWord: sw.statusWord,
+        ...(sw.attemptsRemaining !== undefined
+          ? { attemptsRemaining: sw.attemptsRemaining }
+          : {}),
+      });
+    }
+
+    return { raw, sw };
   });
 }
 

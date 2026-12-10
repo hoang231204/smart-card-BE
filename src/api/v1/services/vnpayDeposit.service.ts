@@ -11,6 +11,7 @@ import {
   Transaction,
   Wallet,
 } from '../models';
+import { safeDecryptProfile } from '../controllers/client/student.controller';
 import {
   buildVnpayPaymentUrl,
   formatVnpayDate,
@@ -71,6 +72,9 @@ export async function createVnpayDeposit(params: {
   const student = await Student.findByPk(studentId);
   if (!student) {
     throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+  if (safeDecryptProfile(student).walletStatus === 'SUSPENDED') {
+    throw new AppError('Ví sinh viên đang bị tạm khóa, không thể nạp tiền.', 423, 'WALLET_SUSPENDED');
   }
 
   const activeCard = await Card.findOne({
@@ -433,7 +437,10 @@ export async function reconcilePendingDeposits(): Promise<{
 
       const respCode = String(dr.vnp_ResponseCode ?? '');
       const txStatus = String(dr.vnp_TransactionStatus ?? '');
-      const isSuccess = respCode === '00' && txStatus === '00';
+      const drAmount = Number(dr.vnp_Amount ?? 0);
+      const expectedAmount = Number(order.amount) * 100;
+      const amountValid = !Number.isNaN(drAmount) && drAmount === expectedAmount;
+      const isSuccess = respCode === '00' && txStatus === '00' && amountValid;
 
       const outcome = await settleDepositOrderAtomically({
         txnRef: order.vnpTxnRef,

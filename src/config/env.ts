@@ -18,6 +18,8 @@ export const env = {
   simulator: {
     baseUrl: (process.env.SIMULATOR_BASE_URL ?? 'http://localhost:8080').replace(/\/+$/, ''),
     serviceToken: process.env.SIMULATOR_SERVICE_TOKEN ?? '',
+    jwtSecret:
+      process.env.SIMULATOR_JWT_SECRET ?? 'dev-simulator-internal-jwt-secret-32bytes',
   },
   jwt: {
     secret: process.env.JWT_SECRET ?? 'smart-card-dev-jwt-secret-change-in-production',

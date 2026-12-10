@@ -130,6 +130,23 @@ export async function handleDeleteWallet(req: Request, res: Response): Promise<v
     throw new AppError(`Wallet not found: ${id}`, 404, 'WALLET_NOT_FOUND');
   }
 
+  if (BigInt(wallet.balance) > 0n) {
+    throw new AppError(
+      'Không thể xóa ví khi số dư lớn hơn 0.',
+      409,
+      'WALLET_NON_ZERO_BALANCE'
+    );
+  }
+
+  const txCount = await Transaction.count({ where: { studentId: wallet.studentId } });
+  if (txCount > 0) {
+    throw new AppError(
+      'Không thể xóa ví đã có lịch sử giao dịch.',
+      409,
+      'WALLET_HAS_TRANSACTIONS'
+    );
+  }
+
   await wallet.destroy();
 
   res.status(200).json({

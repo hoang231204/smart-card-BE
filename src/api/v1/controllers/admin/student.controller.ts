@@ -246,6 +246,11 @@ export async function updateStudent(req: Request, res: Response): Promise<void> 
     ...photoUpdate,
   });
 
+  await Card.update(
+    { profileSyncStatus: 'OUT_OF_SYNC' },
+    { where: { studentId, cardStatus: { [Op.in]: ['ACTIVE', 'BLOCKED', 'SUSPENDED'] } } }
+  );
+
   if (body.status) {
     await User.update(
       { isActive: body.status !== 'SUSPENDED' },
@@ -327,6 +332,24 @@ export async function deleteStudent(req: Request, res: Response): Promise<void> 
   const student = await Student.findByPk(studentId);
   if (!student) {
     throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+
+  const txCount = await Transaction.count({ where: { studentId } });
+  if (txCount > 0) {
+    throw new AppError(
+      'Không thể xóa sinh viên đã phát sinh giao dịch tài chính (vi phạm tính bất biến sổ cái). Vui lòng tạm khóa tài khoản thay vì xóa.',
+      409,
+      'STUDENT_HAS_TRANSACTIONS'
+    );
+  }
+
+  const wallet = await Wallet.findOne({ where: { studentId } });
+  if (wallet && BigInt(wallet.balance) > 0n) {
+    throw new AppError(
+      'Không thể xóa sinh viên khi ví vẫn còn số dư dương.',
+      409,
+      'WALLET_NON_ZERO_BALANCE'
+    );
   }
 
   await sequelize.transaction(async (t) => {

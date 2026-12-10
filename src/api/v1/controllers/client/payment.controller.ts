@@ -62,6 +62,8 @@ export async function handleConfirmPayment(req: Request, res: Response): Promise
   const result = await confirmPayment({
     paymentId,
     actorUserId: req.user!.userId,
+    requesterRole: req.user?.role,
+    requesterStudentId: req.user?.studentId ?? null,
     pin,
     idempotencyKey: headerKey ?? bodyKey,
   });

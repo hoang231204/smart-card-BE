@@ -682,10 +682,15 @@ async function trySendLifecycleApdu(
   commandName: 'BLOCK_CARD' | 'UNBLOCK_CARD' | 'TERMINATE_CARD',
   commandHex: string
 ): Promise<boolean> {
-  if (!card.simulatorSessionId || card.simulatorStatus === 'TERMINATED') {
-    return false;
+  let sessionId: string;
+  try {
+    sessionId = await ensureAppletSelected(card);
+  } catch (err) {
+    if (err instanceof AppError && err.code === 'CARD_SESSION_EXPIRED') {
+      return false;
+    }
+    throw err;
   }
-  const sessionId = await ensureAppletSelected(card);
   const { sw } = await sendApduCommand({
     sessionId,
     cardId: card.cardId,
@@ -1020,26 +1025,52 @@ export async function updateCardProfileAndDb(params: {
     throw new AppError(`Student not found: ${card.studentId}`, 404, 'STUDENT_NOT_FOUND');
   }
 
+  const asOptionalString = (value: unknown, field: string): string | undefined => {
+    if (value === undefined) return undefined;
+    if (typeof value !== 'string') {
+      throw new AppError(`${field} must be a string`, 400, 'INVALID_REQUEST');
+    }
+    return value.trim();
+  };
+
   const current = safeDecryptProfile(student);
   const merged: StudentProfilePayload = {
     ...current,
-    ...(profilePatch.fullName !== undefined ? { fullName: profilePatch.fullName.trim() } : {}),
+    ...(profilePatch.fullName !== undefined
+      ? { fullName: asOptionalString(profilePatch.fullName, 'fullName')! }
+      : {}),
     ...(profilePatch.dateOfBirth !== undefined
-      ? { dateOfBirth: profilePatch.dateOfBirth.trim() }
+      ? { dateOfBirth: asOptionalString(profilePatch.dateOfBirth, 'dateOfBirth')! }
       : {}),
-    ...(profilePatch.email !== undefined ? { email: profilePatch.email.trim() } : {}),
-    ...(profilePatch.phone !== undefined ? { phone: profilePatch.phone.trim() } : {}),
-    ...(profilePatch.hometown !== undefined ? { hometown: profilePatch.hometown.trim() } : {}),
+    ...(profilePatch.email !== undefined
+      ? { email: asOptionalString(profilePatch.email, 'email')! }
+      : {}),
+    ...(profilePatch.phone !== undefined
+      ? { phone: asOptionalString(profilePatch.phone, 'phone')! }
+      : {}),
+    ...(profilePatch.hometown !== undefined
+      ? { hometown: asOptionalString(profilePatch.hometown, 'hometown')! }
+      : {}),
     ...(profilePatch.permanentAddress !== undefined
-      ? { permanentAddress: profilePatch.permanentAddress.trim() }
+      ? { permanentAddress: asOptionalString(profilePatch.permanentAddress, 'permanentAddress')! }
       : {}),
-    ...(profilePatch.fatherName !== undefined ? { fatherName: profilePatch.fatherName.trim() } : {}),
-    ...(profilePatch.motherName !== undefined ? { motherName: profilePatch.motherName.trim() } : {}),
-    ...(profilePatch.faculty !== undefined ? { faculty: profilePatch.faculty.trim() } : {}),
-    ...(profilePatch.major !== undefined ? { major: profilePatch.major.trim() } : {}),
-    ...(profilePatch.className !== undefined ? { className: profilePatch.className.trim() } : {}),
+    ...(profilePatch.fatherName !== undefined
+      ? { fatherName: asOptionalString(profilePatch.fatherName, 'fatherName')! }
+      : {}),
+    ...(profilePatch.motherName !== undefined
+      ? { motherName: asOptionalString(profilePatch.motherName, 'motherName')! }
+      : {}),
+    ...(profilePatch.faculty !== undefined
+      ? { faculty: asOptionalString(profilePatch.faculty, 'faculty')! }
+      : {}),
+    ...(profilePatch.major !== undefined
+      ? { major: asOptionalString(profilePatch.major, 'major')! }
+      : {}),
+    ...(profilePatch.className !== undefined
+      ? { className: asOptionalString(profilePatch.className, 'className')! }
+      : {}),
     ...(profilePatch.academicYear !== undefined
-      ? { academicYear: profilePatch.academicYear.trim() }
+      ? { academicYear: asOptionalString(profilePatch.academicYear, 'academicYear')! }
       : {}),
   };
 

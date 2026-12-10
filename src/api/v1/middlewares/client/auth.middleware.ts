@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { env } from '../../../../config/env';
+import { User } from '../../models';
 import { UserRole } from '../../models/User';
 import { AppError } from '../errorHandler';
 
@@ -21,11 +22,16 @@ declare global {
 
 export function signAccessToken(payload: AuthUserPayload): string {
   return jwt.sign(payload, env.jwt.secret, {
+    algorithm: 'HS256',
     expiresIn: env.jwt.expiresIn as jwt.SignOptions['expiresIn'],
   });
 }
 
-export function authenticateJWT(req: Request, _res: Response, next: NextFunction): void {
+export async function authenticateJWT(
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): Promise<void> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     next(new AppError('Missing or invalid Authorization header', 401, 'UNAUTHORIZED'));
@@ -34,7 +40,18 @@ export function authenticateJWT(req: Request, _res: Response, next: NextFunction
 
   const token = authHeader.slice(7).trim();
   try {
-    const decoded = jwt.verify(token, env.jwt.secret) as AuthUserPayload;
+    const decoded = jwt.verify(token, env.jwt.secret, {
+      algorithms: ['HS256'],
+    }) as AuthUserPayload;
+
+    const dbUser = await User.findByPk(decoded.userId, {
+      attributes: ['id', 'isActive'],
+    });
+    if (!dbUser || !dbUser.isActive) {
+      next(new AppError('Tài khoản đã bị khóa hoặc không tồn tại', 401, 'ACCOUNT_INACTIVE'));
+      return;
+    }
+
     req.user = decoded;
     next();
   } catch {

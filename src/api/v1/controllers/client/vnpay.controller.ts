@@ -10,6 +10,15 @@ import {
 } from '../../services/vnpayDeposit.service';
 import { extractClientIp } from '../../utils/vnpay.util';
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /**
  * Optional IP Whitelist guard for VNPay IPN webhook (enabled when VNP_IPN_WHITELIST is set).
  */
@@ -103,12 +112,12 @@ export async function handleVnpayReturnRoute(req: Request, res: Response): Promi
 <body>
   <div class="card">
     <div class="badge">${isOk ? '✓' : '!'}</div>
-    <h1>${title}</h1>
-    <p>${result.message}</p>
+    <h1>${escapeHtml(title)}</h1>
+    <p>${escapeHtml(result.message)}</p>
     <div class="meta">
-      <div><strong>Mã tham chiếu:</strong> ${result.txnRef || '—'}</div>
-      <div><strong>Số tiền:</strong> ${amountText}</div>
-      <div><strong>Trạng thái DB:</strong> ${result.status}</div>
+      <div><strong>Mã tham chiếu:</strong> ${escapeHtml(result.txnRef || '—')}</div>
+      <div><strong>Số tiền:</strong> ${escapeHtml(amountText)}</div>
+      <div><strong>Trạng thái DB:</strong> ${escapeHtml(result.status)}</div>
     </div>
     <p style="margin-top:16px;font-size:12px">Bạn có thể đóng trang này và quay lại ứng dụng Smart Student Card.</p>
   </div>

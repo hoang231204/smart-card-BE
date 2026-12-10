@@ -2,6 +2,7 @@ import { Transaction as SequelizeTx } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import { AppError } from '../middlewares/errorHandler';
 import { Card, LedgerEntry, sequelize, Student, Transaction, Wallet } from '../models';
+import { safeDecryptProfile } from '../controllers/client/student.controller';
 import { verifyCardPin } from './card.service';
 
 export interface WalletInfoResult {
@@ -91,6 +92,9 @@ export async function topUpWallet(params: {
   if (!student) {
     throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
   }
+  if (safeDecryptProfile(student).walletStatus === 'SUSPENDED') {
+    throw new AppError('Ví sinh viên đang bị tạm khóa, không thể nạp tiền.', 423, 'WALLET_SUSPENDED');
+  }
 
   // Cách B: Verify student's active smart card PIN before crediting wallet
   const card = cardId
@@ -120,6 +124,13 @@ export async function topUpWallet(params: {
       transaction: t,
     });
     if (raceTx) {
+      if (raceTx.studentId !== studentId || Number(raceTx.amount) !== amount) {
+        throw new AppError(
+          'Idempotency-Key was already used with a different studentId or amount',
+          409,
+          'IDEMPOTENCY_CONFLICT'
+        );
+      }
       return {
         transactionId: Number(raceTx.id),
         txCode: raceTx.txCode,

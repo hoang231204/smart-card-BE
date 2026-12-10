@@ -1,5 +1,8 @@
+import jwt from 'jsonwebtoken';
 import { env } from '../../../config/env';
 import { AppError } from '../middlewares/errorHandler';
+
+export type SimulatorScope = 'card:use' | 'card:provision' | 'card:admin' | 'system:read';
 
 export type SimulatorErrorCode =
   | 'INVALID_REQUEST'
@@ -122,29 +125,67 @@ export interface TerminateSessionResponse {
 export class SimulatorClient {
   private readonly baseUrl: string;
   private readonly token: string;
+  private readonly jwtSecret: string;
   private readonly timeoutMs: number;
 
   constructor(
     baseUrl = env.simulator.baseUrl,
     token = env.simulator.serviceToken,
-    timeoutMs = 15000
+    timeoutMs = 15000,
+    jwtSecret = env.simulator.jwtSecret
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.token = token;
+    this.jwtSecret = jwtSecret;
     this.timeoutMs = timeoutMs;
+  }
+
+  private signInternalToken(scopes: SimulatorScope[]): string {
+    return jwt.sign(
+      {
+        sub: 'smart-card-backend',
+        role: 'SYSTEM',
+        scopes,
+      },
+      this.jwtSecret,
+      {
+        algorithm: 'HS256',
+        expiresIn: 60,
+      }
+    );
+  }
+
+  private resolveApduScopes(commandHex: string): SimulatorScope[] {
+    const normalized = commandHex.replace(/\s+/g, '').toUpperCase();
+    const ins = normalized.length >= 4 ? normalized.slice(2, 4) : '';
+    if (ins === '10' || ins === '30') {
+      return ['card:provision'];
+    }
+    if (ins === '60' || ins === '61' || ins === '62') {
+      return ['card:admin'];
+    }
+    return ['card:use'];
   }
 
   private async request<T>(
     path: string,
-    options: { method?: string; body?: unknown; requireAuth?: boolean } = {}
+    options: {
+      method?: string;
+      body?: unknown;
+      requireAuth?: boolean;
+      scopes?: SimulatorScope[];
+    } = {}
   ): Promise<T> {
-    const { method = 'GET', body, requireAuth = true } = options;
+    const { method = 'GET', body, requireAuth = true, scopes = ['card:use'] } = options;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
 
     if (requireAuth) {
       headers['Authorization'] = `Bearer ${this.token}`;
+      if (this.jwtSecret) {
+        headers['X-Internal-Token'] = this.signInternalToken(scopes);
+      }
     }
 
     const controller = new AbortController();
@@ -254,6 +295,7 @@ export class SimulatorClient {
       {
         method: 'POST',
         body: payload,
+        scopes: ['card:provision'],
       }
     );
   }
@@ -265,6 +307,7 @@ export class SimulatorClient {
       {
         method: 'POST',
         body: { command: commandHex.toUpperCase() },
+        scopes: this.resolveApduScopes(commandHex),
       }
     );
   }
@@ -275,6 +318,7 @@ export class SimulatorClient {
       `/api/v1/simulators/${encodeURIComponent(sessionId)}/status`,
       {
         method: 'GET',
+        scopes: ['card:use'],
       }
     );
   }
@@ -286,6 +330,7 @@ export class SimulatorClient {
       {
         method: 'POST',
         body: { mode },
+        scopes: mode === 'RECREATE' ? ['card:admin'] : ['card:use'],
       }
     );
   }
@@ -296,6 +341,7 @@ export class SimulatorClient {
       `/api/v1/simulators/${encodeURIComponent(sessionId)}`,
       {
         method: 'DELETE',
+        scopes: ['card:use'],
       }
     );
   }
