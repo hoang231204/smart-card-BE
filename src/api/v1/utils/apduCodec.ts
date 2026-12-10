@@ -607,7 +607,6 @@ export function encodeSetProfileChunks(profile: CardProfileTlvInput): string[] {
     [0x05, profile.major],
     [0x06, profile.className],
     [0x07, profile.academicYear],
-    [0x08, profile.dateOfBirth],
   ];
 
   const parts: Buffer[] = [Buffer.from([0x01])]; // Schema version 0x01

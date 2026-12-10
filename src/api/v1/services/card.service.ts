@@ -395,16 +395,17 @@ async function executeProvisionPipeline(params: {
     };
     await runWithSessionRecovery(verifyPinNow);
 
-    // 8. SET_PROFILE (TLV v1: studentCode, fullName, faculty, major, className, dateOfBirth)
+    // 8. SET_PROFILE (TLV v1: tags 0x01..0x07 supported by Java Card Applet)
     currentStep = 'SET_PROFILE';
     const decryptedProfile = safeDecryptProfile(student);
     const profileChunks = encodeSetProfileChunks({
       studentCode: student.studentId,
       fullName: decryptedProfile.fullName,
+      email: decryptedProfile.email,
       faculty: decryptedProfile.faculty,
       major: decryptedProfile.major,
       className: decryptedProfile.className,
-      dateOfBirth: decryptedProfile.dateOfBirth,
+      academicYear: decryptedProfile.academicYear,
     });
 
     const sendAllChunks = async (
