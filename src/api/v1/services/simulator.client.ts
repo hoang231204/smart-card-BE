@@ -159,10 +159,10 @@ export class SimulatorClient {
     const normalized = commandHex.replace(/\s+/g, '').toUpperCase();
     const ins = normalized.length >= 4 ? normalized.slice(2, 4) : '';
     if (ins === '10' || ins === '30') {
-      return ['card:provision'];
+      return ['card:use', 'card:provision'];
     }
     if (ins === '60' || ins === '61' || ins === '62') {
-      return ['card:admin'];
+      return ['card:use', 'card:admin'];
     }
     return ['card:use'];
   }
@@ -330,7 +330,7 @@ export class SimulatorClient {
       {
         method: 'POST',
         body: { mode },
-        scopes: mode === 'RECREATE' ? ['card:admin'] : ['card:use'],
+        scopes: mode === 'RECREATE' ? ['card:use', 'card:admin'] : ['card:use'],
       }
     );
   }
