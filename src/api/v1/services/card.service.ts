@@ -395,7 +395,7 @@ async function executeProvisionPipeline(params: {
     };
     await runWithSessionRecovery(verifyPinNow);
 
-    // 8. SET_PROFILE (TLV v1: studentCode, fullName, faculty, major, className)
+    // 8. SET_PROFILE (TLV v1: studentCode, fullName, faculty, major, className, dateOfBirth)
     currentStep = 'SET_PROFILE';
     const decryptedProfile = safeDecryptProfile(student);
     const profileChunks = encodeSetProfileChunks({
@@ -404,6 +404,7 @@ async function executeProvisionPipeline(params: {
       faculty: decryptedProfile.faculty,
       major: decryptedProfile.major,
       className: decryptedProfile.className,
+      dateOfBirth: decryptedProfile.dateOfBirth,
     });
 
     const sendAllChunks = async (
@@ -994,6 +995,7 @@ export async function readCardOnChipData(cardId: string) {
       major: profile.major ?? '',
       className: profile.className ?? '',
       academicYear: profile.academicYear ?? '',
+      dateOfBirth: profile.dateOfBirth ?? '',
     },
     photoBase64,
     photoBytes,
@@ -1022,6 +1024,9 @@ export async function updateCardProfileAndDb(params: {
   const merged: StudentProfilePayload = {
     ...current,
     ...(profilePatch.fullName !== undefined ? { fullName: profilePatch.fullName.trim() } : {}),
+    ...(profilePatch.dateOfBirth !== undefined
+      ? { dateOfBirth: profilePatch.dateOfBirth.trim() }
+      : {}),
     ...(profilePatch.email !== undefined ? { email: profilePatch.email.trim() } : {}),
     ...(profilePatch.phone !== undefined ? { phone: profilePatch.phone.trim() } : {}),
     ...(profilePatch.hometown !== undefined ? { hometown: profilePatch.hometown.trim() } : {}),
@@ -1046,6 +1051,7 @@ export async function updateCardProfileAndDb(params: {
     major: merged.major,
     className: merged.className,
     academicYear: merged.academicYear,
+    dateOfBirth: merged.dateOfBirth,
   });
 
   await verifyCardPin(card.cardId, pin);

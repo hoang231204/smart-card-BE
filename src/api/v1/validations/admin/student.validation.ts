@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from 'express';
 import { AppError } from '../../middlewares/errorHandler';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DATE_OF_BIRTH_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const PHONE_REGEX = /^[0-9+\-\s().]{8,20}$/;
 const STUDENT_ID_REGEX = /^[A-Za-z0-9_-]{1,32}$/;
 const USERNAME_REGEX = /^[a-zA-Z0-9._-]{3,50}$/;
@@ -57,6 +58,7 @@ export function validateCreateStudent(req: Request, _res: Response, next: NextFu
     studentId: rawStudentId,
     studentCode,
     fullName,
+    dateOfBirth,
     email,
     phone,
     hometown,
@@ -91,6 +93,11 @@ export function validateCreateStudent(req: Request, _res: Response, next: NextFu
 
   if (typeof fullName !== 'string' || fullName.trim().length < 2 || fullName.trim().length > 100) {
     next(new AppError('Họ và tên không được để trống (từ 2 đến 100 ký tự)', 400, 'INVALID_REQUEST'));
+    return;
+  }
+
+  if (typeof dateOfBirth !== 'string' || !DATE_OF_BIRTH_REGEX.test(dateOfBirth.trim())) {
+    next(new AppError('Ngày sinh không được để trống và phải đúng định dạng YYYY-MM-DD', 400, 'INVALID_REQUEST'));
     return;
   }
 

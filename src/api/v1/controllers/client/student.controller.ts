@@ -7,6 +7,7 @@ import { decodeCardStatus, encodeGetCardStatus } from '../../utils/apduCodec';
 
 export interface StudentProfilePayload {
   fullName: string;
+  dateOfBirth?: string;
   email?: string;
   phone?: string;
   hometown?: string;
@@ -56,6 +57,7 @@ export async function getMyStudentProfile(req: Request, res: Response): Promise<
     data: {
       studentId: student.studentId,
       fullName: profile.fullName || student.studentId,
+      dateOfBirth: profile.dateOfBirth ?? '',
       email: profile.email ?? '',
       faculty: profile.faculty ?? '',
       major: profile.major ?? '',

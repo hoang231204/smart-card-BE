@@ -584,6 +584,7 @@ export interface CardProfileTlvInput {
   major?: string;
   className?: string;
   academicYear?: string;
+  dateOfBirth?: string;
 }
 
 const PROFILE_TLV_MAX_BYTES = 1024;
@@ -606,6 +607,7 @@ export function encodeSetProfileChunks(profile: CardProfileTlvInput): string[] {
     [0x05, profile.major],
     [0x06, profile.className],
     [0x07, profile.academicYear],
+    [0x08, profile.dateOfBirth],
   ];
 
   const parts: Buffer[] = [Buffer.from([0x01])]; // Schema version 0x01
@@ -701,6 +703,9 @@ export function decodeProfileTlv(raw: Buffer): Partial<CardProfileTlvInput> {
         break;
       case 0x07:
         out.academicYear = val;
+        break;
+      case 0x08:
+        out.dateOfBirth = val;
         break;
       default:
         break;

@@ -43,6 +43,7 @@ export async function listStudents(_req: Request, res: Response): Promise<void> 
         userId: Number(student.userId),
         username: user?.username ?? student.studentId.toLowerCase(),
         fullName: profile.fullName ?? student.studentId,
+        dateOfBirth: profile.dateOfBirth ?? '',
         email: profile.email ?? `${student.studentId.toLowerCase()}@university.edu.vn`,
         phone: profile.phone ?? '',
         hometown: profile.hometown ?? '',
@@ -71,6 +72,7 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
     studentId: rawStudentId,
     studentCode,
     fullName,
+    dateOfBirth = '',
     email = '',
     phone = '',
     hometown = '',
@@ -89,6 +91,7 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
     studentId?: string;
     studentCode?: string;
     fullName?: string;
+    dateOfBirth?: string;
     email?: string;
     phone?: string;
     hometown?: string;
@@ -126,6 +129,7 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
 
   const profilePayload: StudentProfilePayload = {
     fullName: fullName.trim(),
+    dateOfBirth: dateOfBirth.trim(),
     email: email.trim(),
     phone: phone.trim(),
     hometown: hometown.trim(),
@@ -206,6 +210,8 @@ export async function updateStudent(req: Request, res: Response): Promise<void> 
 
   const nextProfile: StudentProfilePayload = {
     fullName: body.fullName !== undefined ? body.fullName.trim() : current.fullName,
+    dateOfBirth:
+      body.dateOfBirth !== undefined ? body.dateOfBirth.trim() : (current.dateOfBirth ?? ''),
     email: body.email !== undefined ? body.email.trim() : (current.email ?? ''),
     phone: body.phone !== undefined ? body.phone.trim() : (current.phone ?? ''),
     hometown: body.hometown !== undefined ? body.hometown.trim() : (current.hometown ?? ''),
