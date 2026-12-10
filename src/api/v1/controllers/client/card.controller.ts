@@ -1,15 +1,20 @@
 import { Request, Response } from 'express';
 import { AppError } from '../../middlewares/errorHandler';
-import { Card } from '../../models';
+import { Card, Student, Transaction } from '../../models';
 import {
   changeCardPin,
   findCardOrThrow,
   getCardPinStatus,
+  readCardOnChipData,
   resetCard,
   scanCard,
+  updateCardPhotoAndDb,
+  updateCardProfileAndDb,
   verifyCardPin,
 } from '../../services/card.service';
+import { getWalletByStudentId } from '../../services/wallet.service';
 import { ResetMode } from '../../services/simulator.client';
+import { safeDecryptProfile, type StudentProfilePayload } from './student.controller';
 
 export function assertCardOwnershipIfStudent(req: Request, cardStudentId: string): void {
   if (req.user?.role === 'STUDENT' && req.user.studentId !== cardStudentId) {
@@ -27,6 +32,8 @@ export interface SerializedCard {
   cardStatus: string;
   pinBlocked: boolean;
   pinAttemptsRemaining: number;
+  mustChangePin: boolean;
+  profileSyncStatus: string;
   simulatorSessionId: string | null;
   simulatorStatus: string | null;
   sessionExpiresAt: Date | null;
@@ -45,6 +52,8 @@ export function serializeCard(card: Card): SerializedCard {
     cardStatus: card.cardStatus,
     pinBlocked: card.pinBlocked,
     pinAttemptsRemaining: Number(card.pinAttemptsRemaining),
+    mustChangePin: Boolean(card.mustChangePin),
+    profileSyncStatus: card.profileSyncStatus ?? 'SYNCED',
     simulatorSessionId: card.simulatorSessionId,
     simulatorStatus: card.simulatorStatus,
     sessionExpiresAt: card.sessionExpiresAt,
@@ -146,5 +155,132 @@ export async function handleGetPinStatus(req: Request, res: Response): Promise<v
   assertCardOwnershipIfStudent(req, card.studentId);
 
   const result = await getCardPinStatus(cardId);
+  res.status(200).json({ success: true, data: result });
+}
+
+/** UC05: Read card info, profile TLV, and photo directly from Applet (NO PIN required) */
+export async function handleReadCardOnChip(req: Request, res: Response): Promise<void> {
+  const cardId = String(req.params.id);
+  const card = await findCardOrThrow(cardId);
+  assertCardOwnershipIfStudent(req, card.studentId);
+
+  const result = await readCardOnChipData(cardId);
+  res.status(200).json({ success: true, data: result });
+}
+
+/** UC06: Verify PIN and return full sensitive student details (wallet, transactions, profile) */
+export async function handleUnlockCardDetails(req: Request, res: Response): Promise<void> {
+  const cardId = String(req.params.id);
+  const card = await findCardOrThrow(cardId);
+  assertCardOwnershipIfStudent(req, card.studentId);
+
+  const { pin } = req.body as { pin?: string };
+  if (!pin) {
+    throw new AppError('pin is required', 400, 'INVALID_REQUEST');
+  }
+
+  await verifyCardPin(cardId, pin);
+
+  const [student, wallet, txRows] = await Promise.all([
+    Student.findByPk(card.studentId),
+    getWalletByStudentId(card.studentId).catch(() => null),
+    Transaction.findAll({
+      where: { studentId: card.studentId },
+      order: [['createdAt', 'DESC']],
+      limit: 50,
+    }),
+  ]);
+
+  const profile = student ? safeDecryptProfile(student) : null;
+
+  res.status(200).json({
+    success: true,
+    data: {
+      card: serializeCard(card),
+      wallet,
+      profile: profile
+        ? {
+            ...profile,
+            photoBase64: student?.photoBase64 ?? null,
+          }
+        : null,
+      photoBase64: student?.photoBase64 ?? null,
+      transactions: txRows.map((tx) => ({
+        id: Number(tx.id),
+        txCode: tx.txCode,
+        studentId: tx.studentId,
+        cardId: tx.cardId,
+        orderId: tx.orderId !== null ? Number(tx.orderId) : null,
+        actorUserId: Number(tx.actorUserId),
+        txType: tx.txType,
+        amount: Number(tx.amount),
+        balanceBefore: Number(tx.balanceBefore),
+        balanceAfter: Number(tx.balanceAfter),
+        cardCounter: tx.cardCounter,
+        verifyStatus: tx.verifyStatus,
+        failureReason: tx.failureReason,
+        createdAt: tx.createdAt,
+      })),
+    },
+  });
+}
+
+/** UC08: Update student profile on card (SET_PROFILE) + MySQL (requires PIN) */
+export async function handleUpdateCardProfile(req: Request, res: Response): Promise<void> {
+  const cardId = String(req.params.id);
+  const card = await findCardOrThrow(cardId);
+  assertCardOwnershipIfStudent(req, card.studentId);
+
+  const { pin, ...profilePatch } = req.body as {
+    pin?: string;
+  } & Partial<StudentProfilePayload>;
+
+  if (!pin) {
+    throw new AppError('pin is required to update card profile', 400, 'INVALID_REQUEST');
+  }
+
+  const result = await updateCardProfileAndDb({
+    cardId,
+    pin,
+    profilePatch,
+  });
+  res.status(200).json({ success: true, data: result });
+}
+
+/** UC08: Update photo on card (WRITE_PHOTO) + MySQL (requires PIN) */
+export async function handleUpdateCardPhoto(req: Request, res: Response): Promise<void> {
+  const cardId = String(req.params.id);
+  const card = await findCardOrThrow(cardId);
+  assertCardOwnershipIfStudent(req, card.studentId);
+
+  const { pin, photoBase64 } = req.body as { pin?: string; photoBase64?: string | null };
+  if (!pin) {
+    throw new AppError('pin is required to update card photo', 400, 'INVALID_REQUEST');
+  }
+
+  const result = await updateCardPhotoAndDb({
+    cardId,
+    pin,
+    photoBase64: photoBase64 ?? null,
+  });
+  res.status(200).json({ success: true, data: result });
+}
+
+/** UC08: Clear photo on card (CLEAR_PHOTO) + MySQL (requires PIN) */
+export async function handleClearCardPhoto(req: Request, res: Response): Promise<void> {
+  const cardId = String(req.params.id);
+  const card = await findCardOrThrow(cardId);
+  assertCardOwnershipIfStudent(req, card.studentId);
+
+  const { pin } = (req.body ?? {}) as { pin?: string };
+  if (!pin) {
+    throw new AppError('pin is required to clear card photo', 400, 'INVALID_REQUEST');
+  }
+
+  const result = await updateCardPhotoAndDb({
+    cardId,
+    pin,
+    photoBase64: null,
+  });
   res.status(200).json({ success: true, data: result });
 }

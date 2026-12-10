@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { Op, WhereOptions } from 'sequelize';
 import { AppError } from '../../middlewares/errorHandler';
 import { Transaction } from '../../models';
+import { assertStudentPinVerified } from './wallet.controller';
 
 export async function listTransactions(req: Request, res: Response): Promise<void> {
   const {
@@ -20,6 +21,7 @@ export async function listTransactions(req: Request, res: Response): Promise<voi
     if (!req.user.studentId) {
       throw new AppError('Student profile not linked to this account', 403, 'FORBIDDEN');
     }
+    await assertStudentPinVerified(req.user.studentId);
     where.studentId = req.user.studentId;
   } else if (studentId) {
     where.studentId = studentId;

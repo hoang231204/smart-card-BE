@@ -1,6 +1,7 @@
 import { sequelize } from '../../../config/database';
 import { ApduLog } from './ApduLog';
 import { Card } from './Card';
+import { LedgerEntry } from './LedgerEntry';
 import { Order } from './Order';
 import { PaymentChallenge } from './PaymentChallenge';
 import { Role } from './Role';
@@ -52,6 +53,10 @@ function setupAssociations(): void {
 
   User.hasMany(Transaction, { foreignKey: 'actorUserId', as: 'actedTransactions', onDelete: 'RESTRICT' });
   Transaction.belongsTo(User, { foreignKey: 'actorUserId', as: 'actor' });
+
+  // Ledger entries (immutable double-entry accounting)
+  Transaction.hasMany(LedgerEntry, { foreignKey: 'transactionId', as: 'ledgerEntries', onDelete: 'RESTRICT' });
+  LedgerEntry.belongsTo(Transaction, { foreignKey: 'transactionId', as: 'transaction' });
 }
 
 setupAssociations();
@@ -66,5 +71,6 @@ export {
   Order,
   PaymentChallenge,
   Transaction,
+  LedgerEntry,
   ApduLog,
 };

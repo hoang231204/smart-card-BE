@@ -10,6 +10,7 @@ import { sequelize } from '../../../config/database';
 import { Student } from './Student';
 
 export type CardStatus = 'PENDING' | 'ACTIVE' | 'SUSPENDED' | 'BLOCKED' | 'REVOKED';
+export type ProfileSyncStatus = 'SYNCED' | 'OUT_OF_SYNC';
 export type SimulatorStatus = 'READY' | 'APPLET_INSTALLED' | 'ACTIVE' | 'TERMINATED';
 
 export class Card extends Model<
@@ -26,6 +27,8 @@ export class Card extends Model<
   declare cardStatus: CreationOptional<CardStatus>;
   declare pinBlocked: CreationOptional<boolean>;
   declare pinAttemptsRemaining: CreationOptional<number>;
+  declare mustChangePin: CreationOptional<boolean>;
+  declare profileSyncStatus: CreationOptional<ProfileSyncStatus>;
   declare simulatorSessionId: CreationOptional<string | null>;
   declare simulatorStatus: CreationOptional<SimulatorStatus | null>;
   declare sessionExpiresAt: CreationOptional<Date | null>;
@@ -90,6 +93,18 @@ Card.init(
       allowNull: false,
       defaultValue: 3,
       field: 'pin_attempts_remaining',
+    },
+    mustChangePin: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: true,
+      field: 'must_change_pin',
+    },
+    profileSyncStatus: {
+      type: DataTypes.ENUM('SYNCED', 'OUT_OF_SYNC'),
+      allowNull: false,
+      defaultValue: 'SYNCED',
+      field: 'profile_sync_status',
     },
     simulatorSessionId: {
       type: DataTypes.STRING(64),

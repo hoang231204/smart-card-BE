@@ -4,20 +4,28 @@ import { AppError } from '../middlewares/errorHandler';
 import { Card, Student } from '../models';
 import { CardStatus } from '../models/Card';
 import {
+  CardProfileTlvInput,
   DEFAULT_APPLET_AID,
   ParsedStatusWord,
+  PHOTO_MAX_BYTES,
   decodeCardInfo,
   decodeCardStatus,
+  decodePhotoInfo,
   decodePinStatus,
+  decodeProfileTlv,
   decodePublicKey,
   encodeBlockCard,
   encodeChangePin,
+  encodeClearPhoto,
   encodeGenerateKeyPair,
   encodeGetCardInfo,
   encodeGetCardStatus,
+  encodeGetPhotoInfo,
   encodeGetPinStatus,
+  encodeGetProfileChunk,
   encodeGetPublicKey,
   encodeInitializeCard,
+  encodeReadPhotoChunk,
   encodeSelect,
   encodeSetProfileChunks,
   encodeTerminateCard,
@@ -25,7 +33,8 @@ import {
   encodeVerifyPin,
   encodeWritePhotoChunks,
 } from '../utils/apduCodec';
-import { safeDecryptProfile } from '../controllers/client/student.controller';
+import { encryptProfile } from '../utils/aesCrypto';
+import { safeDecryptProfile, type StudentProfilePayload } from '../controllers/client/student.controller';
 import { uncompressedPublicKeyToPem } from '../utils/ecdsaCrypto';
 import { ensureAppletSelected, sendApduCommand } from './apdu.service';
 import { ResetMode, simulatorClient, SimulatorError } from './simulator.client';
@@ -505,6 +514,8 @@ export async function issueCard(params: {
         cardStatus: 'PENDING',
         pinBlocked: false,
         pinAttemptsRemaining: 3,
+        mustChangePin: true,
+        profileSyncStatus: 'SYNCED',
         simulatorSessionId: null,
         simulatorStatus: null,
         sessionExpiresAt: null,
@@ -781,10 +792,12 @@ export async function changeCardPin(cardId: string, oldPin: string, newPin: stri
     await card.update({
       pinBlocked: false,
       pinAttemptsRemaining: 3,
+      mustChangePin: false,
     });
     return {
       cardId: card.cardId,
       changed: true,
+      mustChangePin: false,
     };
   }
 
@@ -812,5 +825,267 @@ export async function getCardPinStatus(cardId: string) {
   return {
     cardId: card.cardId,
     ...pinStatus,
+  };
+}
+
+/**
+ * UC05: Read card info, profile TLV, and photo directly from the Applet (NO PIN required).
+ * Only requires the card to be initialized and not BLOCKED/TERMINATED/REVOKED.
+ */
+export async function readCardOnChipData(cardId: string) {
+  const card = await findCardOrThrow(cardId);
+  if (card.cardStatus === 'PENDING') {
+    throw new AppError('Card has not finished provisioning yet.', 409, 'CARD_PENDING');
+  }
+  if (card.cardStatus === 'BLOCKED' || card.cardStatus === 'REVOKED' || card.pinBlocked) {
+    throw new AppError(
+      'Card is blocked or revoked and cannot be read.',
+      423,
+      'CARD_UNAVAILABLE'
+    );
+  }
+
+  const sessionId = await ensureAppletSelected(card);
+
+  const infoRes = await sendApduCommand({
+    sessionId,
+    cardId: card.cardId,
+    commandName: 'GET_CARD_INFO',
+    commandHex: encodeGetCardInfo(),
+  });
+  const cardInfo = decodeCardInfo(infoRes.raw.data);
+
+  // Read profile TLV in 200-byte chunks
+  const profileChunks: Buffer[] = [];
+  let profileOffset = 0;
+  let profile: Partial<CardProfileTlvInput> = {};
+  for (let i = 0; i < 6; i += 1) {
+    const profRes = await sendApduCommand({
+      sessionId,
+      cardId: card.cardId,
+      commandName: 'GET_PROFILE',
+      commandHex: encodeGetProfileChunk(profileOffset, 200),
+      throwOnCardError: false,
+    });
+    if (!profRes.sw.ok) {
+      break;
+    }
+    const chunk = Buffer.from(profRes.raw.data, 'hex');
+    if (chunk.length === 0) break;
+    profileChunks.push(chunk);
+    profileOffset += chunk.length;
+    if (chunk.length < 200) break;
+  }
+  if (profileChunks.length > 0) {
+    profile = decodeProfileTlv(Buffer.concat(profileChunks));
+  }
+
+  // Read photo info + photo bytes in 250-byte chunks
+  let photoBase64: string | null = null;
+  let photoBytes = 0;
+  const photoInfoRes = await sendApduCommand({
+    sessionId,
+    cardId: card.cardId,
+    commandName: 'GET_PHOTO_INFO',
+    commandHex: encodeGetPhotoInfo(),
+    throwOnCardError: false,
+  });
+  if (photoInfoRes.sw.ok && photoInfoRes.raw.data) {
+    const photoInfo = decodePhotoInfo(photoInfoRes.raw.data);
+    if (photoInfo.photoInitialized && photoInfo.photoLength > 0) {
+      const photoChunks: Buffer[] = [];
+      let photoOffset = 0;
+      while (photoOffset < photoInfo.photoLength && photoOffset < PHOTO_MAX_BYTES) {
+        const remaining = Math.min(250, photoInfo.photoLength - photoOffset);
+        const readRes = await sendApduCommand({
+          sessionId,
+          cardId: card.cardId,
+          commandName: 'READ_PHOTO',
+          commandHex: encodeReadPhotoChunk(photoOffset, remaining),
+          throwOnCardError: false,
+        });
+        if (!readRes.sw.ok) break;
+        const chunk = Buffer.from(readRes.raw.data, 'hex');
+        if (chunk.length === 0) break;
+        photoChunks.push(chunk);
+        photoOffset += chunk.length;
+        if (chunk.length < remaining) break;
+      }
+      if (photoChunks.length > 0) {
+        const fullPhoto = Buffer.concat(photoChunks);
+        photoBytes = fullPhoto.length;
+        photoBase64 = fullPhoto.toString('base64');
+      }
+    }
+  }
+
+  return {
+    cardId: card.cardId,
+    cardNumber: card.cardNumber,
+    cardState: String(card.cardStatus) as CardStatus,
+    appletState: cardInfo.state,
+    studentId: String(cardInfo.studentId || card.studentId),
+    mustChangePin: Boolean(card.mustChangePin),
+    profileSyncStatus: String(card.profileSyncStatus ?? 'SYNCED'),
+    profile: {
+      studentCode: profile.studentCode ?? card.studentId,
+      fullName: profile.fullName ?? '',
+      email: profile.email ?? '',
+      faculty: profile.faculty ?? '',
+      major: profile.major ?? '',
+      className: profile.className ?? '',
+      academicYear: profile.academicYear ?? '',
+    },
+    photoBase64,
+    photoBytes,
+  };
+}
+
+/**
+ * UC08: Update student profile on BOTH Applet (SET_PROFILE) and MySQL (AES-256-GCM).
+ * Requires PIN verification first.
+ */
+export async function updateCardProfileAndDb(params: {
+  cardId: string;
+  pin: string;
+  profilePatch: Partial<StudentProfilePayload>;
+}) {
+  const { cardId, pin, profilePatch } = params;
+  const card = await findCardOrThrow(cardId);
+  assertBackendCardUsable(card);
+
+  const student = await Student.findByPk(card.studentId);
+  if (!student) {
+    throw new AppError(`Student not found: ${card.studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+
+  const current = safeDecryptProfile(student);
+  const merged: StudentProfilePayload = {
+    ...current,
+    ...(profilePatch.fullName !== undefined ? { fullName: profilePatch.fullName.trim() } : {}),
+    ...(profilePatch.email !== undefined ? { email: profilePatch.email.trim() } : {}),
+    ...(profilePatch.phone !== undefined ? { phone: profilePatch.phone.trim() } : {}),
+    ...(profilePatch.hometown !== undefined ? { hometown: profilePatch.hometown.trim() } : {}),
+    ...(profilePatch.permanentAddress !== undefined
+      ? { permanentAddress: profilePatch.permanentAddress.trim() }
+      : {}),
+    ...(profilePatch.fatherName !== undefined ? { fatherName: profilePatch.fatherName.trim() } : {}),
+    ...(profilePatch.motherName !== undefined ? { motherName: profilePatch.motherName.trim() } : {}),
+    ...(profilePatch.faculty !== undefined ? { faculty: profilePatch.faculty.trim() } : {}),
+    ...(profilePatch.major !== undefined ? { major: profilePatch.major.trim() } : {}),
+    ...(profilePatch.className !== undefined ? { className: profilePatch.className.trim() } : {}),
+    ...(profilePatch.academicYear !== undefined
+      ? { academicYear: profilePatch.academicYear.trim() }
+      : {}),
+  };
+
+  const profileCommands = encodeSetProfileChunks({
+    studentCode: student.studentId,
+    fullName: merged.fullName,
+    email: merged.email,
+    faculty: merged.faculty,
+    major: merged.major,
+    className: merged.className,
+    academicYear: merged.academicYear,
+  });
+
+  await verifyCardPin(card.cardId, pin);
+
+  const sessionId = await ensureAppletSelected(card);
+  for (const cmdHex of profileCommands) {
+    await sendApduCommand({
+      sessionId,
+      cardId: card.cardId,
+      commandName: 'SET_PROFILE',
+      commandHex: cmdHex,
+    });
+  }
+
+  try {
+    const encrypted = encryptProfile(merged);
+    await student.update({
+      profileCiphertext: encrypted.ciphertext,
+      profileIv: encrypted.ivHex,
+      profileAuthTag: encrypted.authTagHex,
+    });
+    await card.update({ profileSyncStatus: 'SYNCED' });
+  } catch (dbErr) {
+    await card.update({ profileSyncStatus: 'OUT_OF_SYNC' }).catch(() => undefined);
+    throw dbErr;
+  }
+
+  return {
+    cardId: card.cardId,
+    studentId: student.studentId,
+    profile: merged,
+    profileSyncStatus: 'SYNCED' as const,
+  };
+}
+
+/**
+ * UC08: Update or clear student photo on BOTH Applet (WRITE_PHOTO / CLEAR_PHOTO) and MySQL.
+ * Requires PIN verification first.
+ */
+export async function updateCardPhotoAndDb(params: {
+  cardId: string;
+  pin: string;
+  photoBase64: string | null;
+}) {
+  const { cardId, pin, photoBase64 } = params;
+  const card = await findCardOrThrow(cardId);
+  assertBackendCardUsable(card);
+
+  const student = await Student.findByPk(card.studentId);
+  if (!student) {
+    throw new AppError(`Student not found: ${card.studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+
+  const normalizedPhoto = photoBase64
+    ? photoBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '').trim()
+    : null;
+
+  let photoCommands: string[] = [];
+  let photoBytes = 0;
+  if (normalizedPhoto) {
+    const photoBuf = Buffer.from(normalizedPhoto, 'base64');
+    photoBytes = photoBuf.length;
+    photoCommands = encodeWritePhotoChunks(photoBuf);
+  }
+
+  await verifyCardPin(card.cardId, pin);
+
+  const sessionId = await ensureAppletSelected(card);
+  if (normalizedPhoto) {
+    for (const cmdHex of photoCommands) {
+      await sendApduCommand({
+        sessionId,
+        cardId: card.cardId,
+        commandName: 'WRITE_PHOTO',
+        commandHex: cmdHex,
+      });
+    }
+  } else {
+    await sendApduCommand({
+      sessionId,
+      cardId: card.cardId,
+      commandName: 'CLEAR_PHOTO',
+      commandHex: encodeClearPhoto(),
+    });
+  }
+
+  try {
+    await student.update({ photoBase64: normalizedPhoto });
+    await card.update({ profileSyncStatus: 'SYNCED' });
+  } catch (dbErr) {
+    await card.update({ profileSyncStatus: 'OUT_OF_SYNC' }).catch(() => undefined);
+    throw dbErr;
+  }
+
+  return {
+    cardId: card.cardId,
+    studentId: student.studentId,
+    photoCleared: !normalizedPhoto,
+    photoBytes,
+    profileSyncStatus: 'SYNCED' as const,
   };
 }

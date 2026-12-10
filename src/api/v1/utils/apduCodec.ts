@@ -623,6 +623,114 @@ export function encodeSetProfileChunks(profile: CardProfileTlvInput): string[] {
 }
 
 /**
+ * GET_PROFILE: 80 41 P1 P2 Le (P1 P2 = 16-bit big-endian offset, Le = max bytes <= 200)
+ */
+export function encodeGetProfileChunk(offset: number, length = PROFILE_CHUNK_SIZE): string {
+  const p1 = (offset >> 8) & 0xff;
+  const p2 = offset & 0xff;
+  const le = Math.min(Math.max(1, length), PROFILE_CHUNK_SIZE);
+  return buildApdu(0x80, 0x41, p1, p2, undefined, le);
+}
+
+/**
+ * Decodes TLV v1 bytes: version(0x01) + [tag(1B) | len(1B) | utf8Value]*
+ */
+export function decodeProfileTlv(raw: Buffer): Partial<CardProfileTlvInput> {
+  if (raw.length < 3) {
+    return {};
+  }
+  const version = raw.readUInt8(0);
+  if (version !== 0x01) {
+    throw new AppError(`Unsupported profile TLV version: 0x${version.toString(16)}`, 502, 'APDU_PARSE_ERROR');
+  }
+
+  const out: Partial<CardProfileTlvInput> = {};
+  let pos = 1;
+  while (pos + 2 <= raw.length) {
+    const tag = raw.readUInt8(pos);
+    const len = raw.readUInt8(pos + 1);
+    pos += 2;
+    if (pos + len > raw.length) {
+      break;
+    }
+    const val = raw.subarray(pos, pos + len).toString('utf8');
+    pos += len;
+
+    switch (tag) {
+      case 0x01:
+        out.studentCode = val;
+        break;
+      case 0x02:
+        out.fullName = val;
+        break;
+      case 0x03:
+        out.email = val;
+        break;
+      case 0x04:
+        out.faculty = val;
+        break;
+      case 0x05:
+        out.major = val;
+        break;
+      case 0x06:
+        out.className = val;
+        break;
+      case 0x07:
+        out.academicYear = val;
+        break;
+      default:
+        break;
+    }
+  }
+  return out;
+}
+
+/** GET_PHOTO_INFO: 80 44 00 00 00 */
+export function encodeGetPhotoInfo(): string {
+  return buildApdu(0x80, 0x44, 0x00, 0x00, undefined, 0x00);
+}
+
+export interface DecodedPhotoInfo {
+  photoInitialized: boolean;
+  photoLength: number;
+}
+
+export function decodePhotoInfo(dataHex: string): DecodedPhotoInfo {
+  const buf = Buffer.from(dataHex, 'hex');
+  if (buf.length === 0) {
+    return { photoInitialized: false, photoLength: 0 };
+  }
+  if (buf.length === 2) {
+    const len = buf.readUInt16BE(0);
+    return { photoInitialized: len > 0, photoLength: len };
+  }
+  if (buf.length >= 3) {
+    // Support either [initialized(1B), lenHi, lenLo] or [lenHi, lenLo, ...]
+    const first = buf.readUInt8(0);
+    if (first === 0 || first === 1) {
+      const len = buf.readUInt16BE(1);
+      return { photoInitialized: first === 1 && len > 0, photoLength: len };
+    }
+    const len = buf.readUInt16BE(0);
+    return { photoInitialized: len > 0, photoLength: len };
+  }
+  return { photoInitialized: false, photoLength: 0 };
+}
+
+/** READ_PHOTO: 80 43 P1 P2 Le (P1 P2 = 16-bit big-endian offset, Le <= 250) */
+export function encodeReadPhotoChunk(offset: number, length = PHOTO_CHUNK_SIZE): string {
+  const p1 = (offset >> 8) & 0xff;
+  const p2 = offset & 0xff;
+  const le = Math.min(Math.max(1, length), PHOTO_CHUNK_SIZE);
+  return buildApdu(0x80, 0x43, p1, p2, undefined, le);
+}
+
+/** CLEAR_PHOTO: 80 45 00 00 */
+export function encodeClearPhoto(): string {
+  return buildApdu(0x80, 0x45, 0x00, 0x00);
+}
+
+/**
  * Encodes a JPEG photo (<= 15,360 bytes) into WRITE_PHOTO APDU chunks (<= 250B each).
  * P1 P2 = 16-bit big-endian byte offset. Intermediate chunks use CLA=0x90, final chunk uses CLA=0x80.
  */

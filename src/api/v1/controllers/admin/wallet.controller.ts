@@ -36,16 +36,44 @@ export async function handleListWallets(req: Request, res: Response): Promise<vo
 }
 
 export async function handleAdminTopUp(req: Request, res: Response): Promise<void> {
-  const { studentId, amount } = req.body as { studentId?: string; amount?: number };
+  const { studentId, amount, pin, idempotencyKey: bodyKey, cardId } = req.body as {
+    studentId?: string;
+    amount?: number;
+    pin?: string;
+    idempotencyKey?: string;
+    cardId?: string;
+  };
+  const headerKey =
+    typeof req.headers['idempotency-key'] === 'string'
+      ? req.headers['idempotency-key']
+      : undefined;
+  const idempotencyKey = (headerKey ?? bodyKey ?? '').trim();
 
   if (!studentId || amount === undefined) {
     throw new AppError('studentId and amount are required', 400, 'INVALID_REQUEST');
+  }
+  if (!idempotencyKey) {
+    throw new AppError(
+      'Idempotency-Key header hoặc idempotencyKey trong body là bắt buộc khi nạp tiền.',
+      400,
+      'MISSING_IDEMPOTENCY_KEY'
+    );
+  }
+  if (!pin) {
+    throw new AppError(
+      'Mã PIN thẻ sinh viên là bắt buộc khi nạp tiền.',
+      400,
+      'PIN_REQUIRED'
+    );
   }
 
   const result = await topUpWallet({
     studentId,
     amount: Number(amount),
     actorUserId: req.user!.userId,
+    pin,
+    idempotencyKey,
+    cardId,
   });
 
   res.status(200).json({ success: true, data: result });

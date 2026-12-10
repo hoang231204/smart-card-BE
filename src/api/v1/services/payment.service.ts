@@ -1,7 +1,7 @@
 import { Transaction as SequelizeTx } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import { AppError } from '../middlewares/errorHandler';
-import { Card, Order, PaymentChallenge, sequelize, Transaction, Wallet } from '../models';
+import { Card, LedgerEntry, Order, PaymentChallenge, sequelize, Transaction, Wallet } from '../models';
 import {
   buildSignTransactionPayload,
   decodeCardStatus,
@@ -152,6 +152,13 @@ export async function confirmPayment(params: {
   }
   if (card.cardStatus !== 'ACTIVE' || card.pinBlocked) {
     throw new AppError('Card is blocked or not active', 423, 'CARD_UNAVAILABLE');
+  }
+  if (card.mustChangePin) {
+    throw new AppError(
+      'Bạn cần đổi mã PIN mặc định (123456) trước khi thực hiện thanh toán.',
+      403,
+      'MUST_CHANGE_PIN'
+    );
   }
   if (!card.publicKeyPem) {
     throw new AppError('Card public key is missing', 409, 'CARD_KEY_NOT_INITIALIZED');
@@ -306,6 +313,29 @@ export async function confirmPayment(params: {
         verifyStatus: 'VERIFIED',
         failureReason: null,
       },
+      { transaction: t }
+    );
+
+    // Double-entry balanced ledger entries (UC09)
+    await LedgerEntry.bulkCreate(
+      [
+        {
+          transactionId: Number(tx.id),
+          accountType: 'STUDENT_WALLET',
+          studentId: lockedCard.studentId,
+          entryType: 'DEBIT',
+          amount: Number(amountBig),
+          balanceAfter: Number(balanceAfter),
+        },
+        {
+          transactionId: Number(tx.id),
+          accountType: 'MERCHANT_REVENUE',
+          studentId: null,
+          entryType: 'CREDIT',
+          amount: Number(amountBig),
+          balanceAfter: null,
+        },
+      ],
       { transaction: t }
     );
 

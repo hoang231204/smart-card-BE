@@ -21,6 +21,7 @@ export class Transaction extends Model<
 > {
   declare id: CreationOptional<number>;
   declare txCode: string;
+  declare idempotencyKey: CreationOptional<string | null>;
   declare studentId: ForeignKey<Student['studentId']>;
   declare cardId: ForeignKey<Card['cardId']> | null;
   declare orderId: ForeignKey<Order['id']> | null;
@@ -48,6 +49,12 @@ Transaction.init(
       allowNull: false,
       unique: true,
       field: 'tx_code',
+    },
+    idempotencyKey: {
+      type: DataTypes.STRING(128),
+      allowNull: true,
+      unique: true,
+      field: 'idempotency_key',
     },
     studentId: {
       type: DataTypes.STRING(32),

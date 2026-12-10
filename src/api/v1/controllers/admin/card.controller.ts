@@ -14,11 +14,16 @@ import { serializeCard } from '../client/card.controller';
 
 export {
   handleChangePin,
+  handleClearCardPhoto,
   handleGetCardById,
   handleGetPinStatus,
   handleListCards,
+  handleReadCardOnChip,
   handleResetCard,
   handleScanCard,
+  handleUnlockCardDetails,
+  handleUpdateCardPhoto,
+  handleUpdateCardProfile,
   handleVerifyPin,
 } from '../client/card.controller';
 
