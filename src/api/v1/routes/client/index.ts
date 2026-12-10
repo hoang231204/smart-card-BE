@@ -6,6 +6,7 @@ import orderRoutes from './order.routes';
 import paymentRoutes from './payment.routes';
 import studentRoutes from './student.routes';
 import transactionRoutes from './transaction.routes';
+import vnpayRoutes from './vnpay.routes';
 import walletRoutes from './wallet.routes';
 
 const router = Router();
@@ -16,6 +17,7 @@ router.use('/students', studentRoutes);
 router.use('/cards', cardRoutes);
 router.use('/wallets', walletRoutes);
 router.use('/orders', orderRoutes);
+router.use('/payments/vnpay', vnpayRoutes);
 router.use('/payments', paymentRoutes);
 router.use('/transactions', transactionRoutes);
 

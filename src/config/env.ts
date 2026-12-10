@@ -23,4 +23,22 @@ export const env = {
     secret: process.env.JWT_SECRET ?? 'smart-card-dev-jwt-secret-change-in-production',
     expiresIn: process.env.JWT_EXPIRES_IN ?? '1d',
   },
+  vnpay: {
+    tmnCode: (process.env.VNP_TMN_CODE ?? '').trim(),
+    hashSecret: (process.env.VNP_HASH_SECRET ?? '').trim(),
+    url: (process.env.VNP_URL ?? 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html').trim(),
+    returnUrl: (
+      process.env.VNP_RETURN_URL ?? 'http://localhost:3000/api/v1/payments/vnpay/return'
+    ).trim(),
+    apiUrl: (
+      process.env.VNP_API_URL ?? 'https://sandbox.vnpayment.vn/merchant_webapi/api/transaction'
+    ).trim(),
+    minAmount: Number(process.env.VNP_MIN_AMOUNT ?? 10000),
+    maxAmount: Number(process.env.VNP_MAX_AMOUNT ?? 50000000),
+    expireMinutes: Number(process.env.VNP_EXPIRE_MINUTES ?? 15),
+    ipnWhitelist: (process.env.VNP_IPN_WHITELIST ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  },
 } as const;
