@@ -500,6 +500,30 @@ export function parseStatusWord(statusWordRaw: string): ParsedStatusWord {
         message: 'Key pair is already initialized on this card (9A05).',
         httpStatus: 409,
       };
+    case '9A06':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'PIN_FORMAT_INVALID',
+        message: 'PIN format is invalid (must be 4-8 characters) (9A06).',
+        httpStatus: 400,
+      };
+    case '9A07':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'INVALID_PAYLOAD',
+        message: 'Transaction payload length, cardId, or protocol version is invalid (9A07).',
+        httpStatus: 400,
+      };
+    case '9A08':
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'COUNTER_EXHAUSTED',
+        message: 'Card transaction counter exhausted (9A08). Please issue a replacement card.',
+        httpStatus: 409,
+      };
     case '9A09':
       return {
         ok: false,

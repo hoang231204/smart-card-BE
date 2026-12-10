@@ -1,1 +1,5 @@
-export { handleConfirmPayment, handleInitiatePayment } from '../client/payment.controller';
+export {
+  handleConfirmPayment,
+  handleGetPaymentStatus,
+  handleInitiatePayment,
+} from '../client/payment.controller';

@@ -42,12 +42,31 @@ export async function initiatePayment(params: {
   if (card.cardStatus !== 'ACTIVE' || card.pinBlocked) {
     throw new AppError('Card is not active or PIN is blocked', 423, 'CARD_UNAVAILABLE');
   }
+  if (card.mustChangePin) {
+    throw new AppError(
+      'Bạn cần đổi mã PIN mặc định (123456) trước khi thực hiện thanh toán.',
+      403,
+      'MUST_CHANGE_PIN'
+    );
+  }
   if (!card.publicKeyPem) {
     throw new AppError('Card has no registered ECDSA public key', 409, 'CARD_KEY_NOT_INITIALIZED');
   }
 
-  const paymentId = uuidv4();
   const amount = Number(order.totalAmount);
+  const wallet = await Wallet.findOne({ where: { studentId: card.studentId } });
+  if (!wallet) {
+    throw new AppError('Student wallet not found', 404, 'WALLET_NOT_FOUND');
+  }
+  if (BigInt(wallet.balance) < BigInt(amount)) {
+    throw new AppError(
+      `Số dư ví không đủ. Hiện có: ${Number(wallet.balance).toLocaleString('vi-VN')} ₫, cần: ${amount.toLocaleString('vi-VN')} ₫.`,
+      400,
+      'INSUFFICIENT_BALANCE'
+    );
+  }
+
+  const paymentId = uuidv4();
   const currency = 'VND';
   const merchantHashHex = sha256Hex(`SMART_CARD_PAYMENT:${order.orderCode}`);
   const challengeHex = randomHex(32);
@@ -123,10 +142,36 @@ export async function confirmPayment(params: {
   paymentId: string;
   actorUserId: number;
   pin?: string;
+  idempotencyKey?: string;
   /** Optional override for testing tampered payload / signature (TC05) */
   tamperedPayloadHex?: string;
 }): Promise<ConfirmPaymentResult> {
-  const { paymentId, actorUserId, pin, tamperedPayloadHex } = params;
+  const { paymentId, actorUserId, pin, idempotencyKey, tamperedPayloadHex } = params;
+  const normalizedKey = idempotencyKey?.trim() ? `pay:${idempotencyKey.trim()}` : null;
+
+  // Idempotency replay check: if this confirm was already processed, return the original receipt
+  if (normalizedKey) {
+    const existingTx = await Transaction.findOne({ where: { idempotencyKey: normalizedKey } });
+    if (existingTx) {
+      const existingOrder = existingTx.orderId ? await Order.findByPk(existingTx.orderId) : null;
+      return {
+        transactionId: Number(existingTx.id),
+        txCode: existingTx.txCode,
+        paymentId,
+        orderId: Number(existingTx.orderId ?? 0),
+        orderCode: existingOrder?.orderCode ?? '',
+        studentId: existingTx.studentId,
+        cardId: existingTx.cardId ?? '',
+        amount: Number(existingTx.amount),
+        balanceBefore: Number(existingTx.balanceBefore),
+        balanceAfter: Number(existingTx.balanceAfter),
+        cardCounter: Number(existingTx.cardCounter ?? 0),
+        verifyStatus: existingTx.verifyStatus,
+        orderStatus: existingOrder?.status ?? 'PAID',
+        createdAt: existingTx.createdAt,
+      };
+    }
+  }
 
   const challenge = await PaymentChallenge.findByPk(paymentId);
   if (!challenge) {
@@ -260,9 +305,9 @@ export async function confirmPayment(params: {
     // Anti-replay counter check: counter MUST be strictly greater than lastCounter
     if (decodedSig.counter <= Number(lockedCard.lastCounter)) {
       throw new AppError(
-        `Replay attack detected: card counter (${decodedSig.counter}) <= lastCounter (${lockedCard.lastCounter})`,
+        `Phát hiện bất thường counter (replay/rollback): card counter (${decodedSig.counter}) <= lastCounter (${lockedCard.lastCounter})`,
         409,
-        'REPLAY_DETECTED'
+        'COUNTER_ROLLBACK_DETECTED'
       );
     }
 
@@ -300,6 +345,7 @@ export async function confirmPayment(params: {
     const tx = await Transaction.create(
       {
         txCode: uuidv4(),
+        idempotencyKey: normalizedKey,
         studentId: lockedCard.studentId,
         cardId: lockedCard.cardId,
         orderId: Number(lockedOrder.id),
@@ -356,4 +402,82 @@ export async function confirmPayment(params: {
       createdAt: tx.createdAt,
     };
   });
+}
+
+/**
+ * GET /api/v1/payments/:paymentId
+ * Allows Client/Operator to query authoritative payment state after timeout (no blind retry).
+ */
+export async function getPaymentStatus(params: {
+  paymentId: string;
+  requesterRole: string;
+  requesterStudentId?: string | null;
+}): Promise<{
+  paymentId: string;
+  orderId: number;
+  orderCode: string;
+  cardId: string;
+  studentId: string;
+  amount: number;
+  currency: string;
+  status: string;
+  orderStatus: string;
+  expiresAtUnix: number;
+  transaction: {
+    transactionId: number;
+    txCode: string;
+    balanceAfter: number;
+    cardCounter: number | null;
+    verifyStatus: string;
+    createdAt: Date;
+  } | null;
+}> {
+  const challenge = await PaymentChallenge.findByPk(params.paymentId);
+  if (!challenge) {
+    throw new AppError(`Payment not found: ${params.paymentId}`, 404, 'CHALLENGE_NOT_FOUND');
+  }
+
+  const card = await Card.findByPk(challenge.cardId);
+  if (params.requesterRole === 'STUDENT' && card?.studentId !== params.requesterStudentId) {
+    throw new AppError('You can only view your own payment status', 403, 'FORBIDDEN');
+  }
+
+  const order = await Order.findByPk(challenge.orderId);
+  const tx = order
+    ? await Transaction.findOne({
+        where: { orderId: Number(order.id), txType: 'PAYMENT' },
+        order: [['createdAt', 'DESC']],
+      })
+    : null;
+
+  const nowUnix = Math.floor(Date.now() / 1000);
+  let effectiveStatus: string = challenge.status;
+  if (effectiveStatus === 'PENDING' && nowUnix > Number(challenge.expiresAtUnix)) {
+    effectiveStatus = 'EXPIRED';
+  } else if (effectiveStatus === 'USED') {
+    effectiveStatus = 'COMPLETED';
+  }
+
+  return {
+    paymentId: challenge.paymentId,
+    orderId: Number(challenge.orderId),
+    orderCode: order?.orderCode ?? '',
+    cardId: challenge.cardId,
+    studentId: card?.studentId ?? order?.studentId ?? '',
+    amount: Number(challenge.amount),
+    currency: challenge.currency,
+    status: effectiveStatus,
+    orderStatus: order?.status ?? 'PENDING',
+    expiresAtUnix: Number(challenge.expiresAtUnix),
+    transaction: tx
+      ? {
+          transactionId: Number(tx.id),
+          txCode: tx.txCode,
+          balanceAfter: Number(tx.balanceAfter),
+          cardCounter: tx.cardCounter,
+          verifyStatus: tx.verifyStatus,
+          createdAt: tx.createdAt,
+        }
+      : null,
+  };
 }

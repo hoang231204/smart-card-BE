@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   handleConfirmPayment,
+  handleGetPaymentStatus,
   handleInitiatePayment,
 } from '../../controllers/admin/payment.controller';
 import { authenticateJWT } from '../../middlewares/admin/auth.middleware';
@@ -26,5 +27,6 @@ router.post(
   validateConfirmPayment,
   handleConfirmPayment
 );
+router.get('/:paymentId', requirePermission('order_view'), handleGetPaymentStatus);
 
 export default router;
