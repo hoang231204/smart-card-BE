@@ -33,15 +33,17 @@ export function validateAdminTopUp(req: Request, _res: Response, next: NextFunct
     return;
   }
 
-  if (typeof pin !== 'string' || !/^[0-9A-Za-z]{4,8}$/.test(pin.trim())) {
-    next(
-      new AppError(
-        'Mã PIN thẻ sinh viên (4–8 ký tự chữ hoặc số) là bắt buộc khi nạp tiền',
-        400,
-        'INVALID_PIN_FORMAT'
-      )
-    );
-    return;
+  if (pin !== undefined && pin !== null && pin !== '') {
+    if (typeof pin !== 'string' || !/^[0-9A-Za-z]{4,8}$/.test(pin.trim())) {
+      next(
+        new AppError(
+          'Mã PIN thẻ sinh viên (nếu cung cấp) phải gồm 4–8 ký tự chữ hoặc số',
+          400,
+          'INVALID_PIN_FORMAT'
+        )
+      );
+      return;
+    }
   }
 
   if (!resolvedKey || resolvedKey.length > 128) {

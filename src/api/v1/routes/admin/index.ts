@@ -11,9 +11,11 @@ import studentRoutes from './student.routes';
 import transactionRoutes from './transaction.routes';
 import userRoutes from './user.routes';
 import walletRoutes from './wallet.routes';
+import { adminAuditMiddleware } from '../../middlewares/admin/audit.middleware';
 
 const router = Router();
 
+router.use(adminAuditMiddleware);
 router.use('/health', healthRoutes);
 router.use('/auth', authRoutes);
 router.use('/users', userRoutes);

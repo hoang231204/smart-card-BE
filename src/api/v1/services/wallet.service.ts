@@ -39,17 +39,17 @@ export async function getWalletByStudentId(studentId: string): Promise<WalletInf
 }
 
 /**
- * UC09 (Cách B): Top-up student wallet.
+ * UC09: Top-up student wallet by authorized Admin.
  * - Integer VND (BIGINT), no float
  * - Requires idempotency_key (replaying returns existing result, never double-credits)
- * - Requires student card PIN verification (VERIFY_PIN) before crediting ledger
- * - Writes balanced double-entry ledger_entries (DEBIT SYSTEM_CASH, CREDIT STUDENT_WALLET)
+ * - Does NOT require student PIN (BR-02: Admin must not know student PIN); verifies PIN only if explicitly provided
+ * - Writes balanced double-entry ledger_entries (DEBIT SYSTEM_CASH, CREDIT STUDENT_WALLET) + audit log
  */
 export async function topUpWallet(params: {
   studentId: string;
   amount: number;
   actorUserId: number;
-  pin: string;
+  pin?: string;
   idempotencyKey: string;
   cardId?: string;
 }): Promise<TopUpResult> {
@@ -96,7 +96,6 @@ export async function topUpWallet(params: {
     throw new AppError('Ví sinh viên đang bị tạm khóa, không thể nạp tiền.', 423, 'WALLET_SUSPENDED');
   }
 
-  // Cách B: Verify student's active smart card PIN before crediting wallet
   const card = cardId
     ? await Card.findOne({ where: { cardId, studentId } })
     : await Card.findOne({
@@ -104,18 +103,18 @@ export async function topUpWallet(params: {
         order: [['createdAt', 'DESC']],
       });
 
-  if (!card) {
-    throw new AppError(
-      'Sinh viên chưa có thẻ ACTIVE. Phải phát hành và kích hoạt thẻ trước khi nạp tiền.',
-      403,
-      'ACTIVE_CARD_REQUIRED'
-    );
-  }
-  if (!pin || pin.trim().length < 4 || pin.trim().length > 8) {
-    throw new AppError('Mã PIN thẻ sinh viên (4–8 ký tự) là bắt buộc khi nạp tiền.', 400, 'PIN_REQUIRED');
+  if (pin && pin.trim().length > 0) {
+    if (!card) {
+      throw new AppError(
+        'Sinh viên chưa có thẻ ACTIVE để xác thực PIN.',
+        403,
+        'ACTIVE_CARD_REQUIRED'
+      );
+    }
+    await verifyCardPin(card.cardId, pin.trim());
   }
 
-  await verifyCardPin(card.cardId, pin.trim());
+  const resolvedCardId = card?.cardId ?? null;
 
   return sequelize.transaction(async (t) => {
     // Re-check idempotency inside transaction to prevent concurrent race
@@ -166,7 +165,7 @@ export async function topUpWallet(params: {
         txCode: uuidv4(),
         idempotencyKey: trimmedKey,
         studentId,
-        cardId: card.cardId,
+        cardId: resolvedCardId,
         orderId: null,
         actorUserId,
         txType: 'TOP_UP',
@@ -209,7 +208,7 @@ export async function topUpWallet(params: {
       txCode: tx.txCode,
       idempotencyKey: trimmedKey,
       studentId,
-      cardId: card.cardId,
+      cardId: resolvedCardId,
       amount,
       balanceBefore: Number(balanceBefore),
       balanceAfter: Number(balanceAfter),

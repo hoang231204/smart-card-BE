@@ -59,14 +59,6 @@ export async function handleAdminTopUp(req: Request, res: Response): Promise<voi
       'MISSING_IDEMPOTENCY_KEY'
     );
   }
-  if (!pin) {
-    throw new AppError(
-      'Mã PIN thẻ sinh viên là bắt buộc khi nạp tiền.',
-      400,
-      'PIN_REQUIRED'
-    );
-  }
-
   const result = await topUpWallet({
     studentId,
     amount: Number(amount),
