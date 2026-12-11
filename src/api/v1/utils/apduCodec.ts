@@ -15,6 +15,7 @@ export type ApduCommandName =
   | 'GET_PUBLIC_KEY'
   | 'GET_COUNTER'
   | 'SIGN_TRANSACTION'
+  | 'AUTHENTICATE_CARD'
   | 'BLOCK_CARD'
   | 'UNBLOCK_CARD'
   | 'TERMINATE_CARD'
@@ -254,6 +255,15 @@ export function encodeSignTransaction(payload116Hex: string): string {
     throw new AppError('SIGN_TRANSACTION payload must be exactly 116 bytes', 400, 'INVALID_PAYLOAD_LENGTH');
   }
   return buildApdu(0x80, 0x50, 0x00, 0x00, payloadBuf, 0x00);
+}
+
+/** 12. AUTHENTICATE_CARD (PIN-less tap-to-check-in): 80 52 00 00 20 <32B challenge> 00 */
+export function encodeAuthenticateCard(challenge32Hex: string): string {
+  const challengeBuf = Buffer.from(challenge32Hex.trim(), 'hex');
+  if (challengeBuf.length !== 32) {
+    throw new AppError('AUTHENTICATE_CARD challenge must be exactly 32 bytes', 400, 'INVALID_CHALLENGE_LENGTH');
+  }
+  return buildApdu(0x80, 0x52, 0x00, 0x00, challengeBuf, 0x00);
 }
 
 // ============================================================

@@ -30,6 +30,10 @@ export const ADMIN_PERMISSIONS = [
   'transaction_view',
   'transaction_delete',
   'apdu_log_view',
+  'attendance_view',
+  'attendance_create',
+  'attendance_edit',
+  'attendance_delete',
 ] as const;
 
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];

@@ -7,7 +7,7 @@ import {
 } from 'sequelize';
 import { sequelize } from '../../../config/database';
 
-export type UserRole = 'STUDENT' | 'ADMIN' | 'OPERATOR';
+export type UserRole = 'STUDENT' | 'ADMIN' | 'OPERATOR' | 'TEACHER';
 
 export class User extends Model<
   InferAttributes<User>,
@@ -41,7 +41,7 @@ User.init(
       field: 'password_hash',
     },
     role: {
-      type: DataTypes.ENUM('STUDENT', 'ADMIN', 'OPERATOR'),
+      type: DataTypes.ENUM('STUDENT', 'ADMIN', 'OPERATOR', 'TEACHER'),
       allowNull: false,
     },
     roleId: {

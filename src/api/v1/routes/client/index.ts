@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import attendanceRoutes from './attendance.routes';
 import authRoutes from './auth.routes';
 import cardRoutes from './card.routes';
 import healthRoutes from './health.routes';
@@ -13,6 +14,7 @@ const router = Router();
 
 router.use('/health', healthRoutes);
 router.use('/auth', authRoutes);
+router.use('/attendance', attendanceRoutes);
 router.use('/students', studentRoutes);
 router.use('/cards', cardRoutes);
 router.use('/wallets', walletRoutes);

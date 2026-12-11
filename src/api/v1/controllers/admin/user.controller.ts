@@ -5,7 +5,9 @@ import { AppError } from '../../middlewares/errorHandler';
 import { findRoleByName } from '../../middlewares/admin/requirePermission.middleware';
 import { Order, Transaction, User } from '../../models';
 
-type AdminRole = 'ADMIN' | 'OPERATOR';
+type AdminRole = 'ADMIN' | 'OPERATOR' | 'TEACHER';
+
+const PORTAL_ROLES: AdminRole[] = ['ADMIN', 'OPERATOR', 'TEACHER'];
 
 function serializeAdminUser(user: User) {
   return {
@@ -31,7 +33,7 @@ function parseUserId(raw: string): number {
  */
 export async function listAdminUsers(_req: Request, res: Response): Promise<void> {
   const users = await User.findAll({
-    where: { role: { [Op.in]: ['ADMIN', 'OPERATOR'] } },
+    where: { role: { [Op.in]: PORTAL_ROLES } },
     order: [['createdAt', 'DESC']],
   });
 
@@ -58,8 +60,8 @@ export async function createAdminUser(req: Request, res: Response): Promise<void
   if (!password || password.length < 6) {
     throw new AppError('password must be at least 6 characters', 400, 'INVALID_REQUEST');
   }
-  if (role !== 'ADMIN' && role !== 'OPERATOR') {
-    throw new AppError('role must be ADMIN or OPERATOR', 400, 'INVALID_REQUEST');
+  if (role !== 'ADMIN' && role !== 'OPERATOR' && role !== 'TEACHER') {
+    throw new AppError('role must be ADMIN, OPERATOR, or TEACHER', 400, 'INVALID_REQUEST');
   }
 
   const existing = await User.findOne({ where: { username: trimmedUsername } });
@@ -89,15 +91,15 @@ export async function createAdminUser(req: Request, res: Response): Promise<void
 export async function updateAdminUser(req: Request, res: Response): Promise<void> {
   const id = parseUserId(String(req.params.id));
   const user = await User.findOne({
-    where: { id, role: { [Op.in]: ['ADMIN', 'OPERATOR'] } },
+    where: { id, role: { [Op.in]: PORTAL_ROLES } },
   });
   if (!user) {
     throw new AppError(`Admin user not found: ${id}`, 404, 'USER_NOT_FOUND');
   }
 
   const { role, password } = req.body as { role?: string; password?: string };
-  if (role !== undefined && role !== 'ADMIN' && role !== 'OPERATOR') {
-    throw new AppError('role must be ADMIN or OPERATOR', 400, 'INVALID_REQUEST');
+  if (role !== undefined && role !== 'ADMIN' && role !== 'OPERATOR' && role !== 'TEACHER') {
+    throw new AppError('role must be ADMIN, OPERATOR, or TEACHER', 400, 'INVALID_REQUEST');
   }
   if (password !== undefined && password.length > 0 && password.length < 6) {
     throw new AppError('password must be at least 6 characters', 400, 'INVALID_REQUEST');
@@ -131,7 +133,7 @@ export async function updateAdminUserStatus(req: Request, res: Response): Promis
   }
 
   const user = await User.findOne({
-    where: { id, role: { [Op.in]: ['ADMIN', 'OPERATOR'] } },
+    where: { id, role: { [Op.in]: PORTAL_ROLES } },
   });
   if (!user) {
     throw new AppError(`Admin user not found: ${id}`, 404, 'USER_NOT_FOUND');
@@ -160,7 +162,7 @@ export async function deleteAdminUser(req: Request, res: Response): Promise<void
   }
 
   const user = await User.findOne({
-    where: { id, role: { [Op.in]: ['ADMIN', 'OPERATOR'] } },
+    where: { id, role: { [Op.in]: PORTAL_ROLES } },
   });
   if (!user) {
     throw new AppError(`Admin user not found: ${id}`, 404, 'USER_NOT_FOUND');

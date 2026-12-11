@@ -2,6 +2,8 @@ import { sequelize } from '../../../config/database';
 import { ApduLog } from './ApduLog';
 import { AuditLog } from './AuditLog';
 import { Card } from './Card';
+import { Classroom } from './Classroom';
+import { ClassroomAttendance } from './ClassroomAttendance';
 import { DepositOrder } from './DepositOrder';
 import { LedgerEntry } from './LedgerEntry';
 import { Order } from './Order';
@@ -66,6 +68,17 @@ function setupAssociations(): void {
 
   Transaction.hasOne(DepositOrder, { foreignKey: 'transactionId', as: 'depositOrder', onDelete: 'SET NULL' });
   DepositOrder.belongsTo(Transaction, { foreignKey: 'transactionId', as: 'transaction' });
+
+  // Classrooms & Attendance
+  User.hasMany(Classroom, { foreignKey: 'teacherId', as: 'classrooms', onDelete: 'RESTRICT' });
+  Classroom.belongsTo(User, { foreignKey: 'teacherId', as: 'teacher' });
+
+  Classroom.hasMany(ClassroomAttendance, {
+    foreignKey: 'classroomId',
+    as: 'attendances',
+    onDelete: 'CASCADE',
+  });
+  ClassroomAttendance.belongsTo(Classroom, { foreignKey: 'classroomId', as: 'classroom' });
 }
 
 setupAssociations();
@@ -84,4 +97,6 @@ export {
   DepositOrder,
   AuditLog,
   ApduLog,
+  Classroom,
+  ClassroomAttendance,
 };

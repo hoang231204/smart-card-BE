@@ -25,8 +25,8 @@ export function validateCreateAdminUser(req: Request, _res: Response, next: Next
     next(new AppError('Mật khẩu phải từ 6 đến 128 ký tự', 400, 'INVALID_REQUEST'));
     return;
   }
-  if (role !== 'ADMIN' && role !== 'OPERATOR') {
-    next(new AppError('role must be ADMIN or OPERATOR', 400, 'INVALID_REQUEST'));
+  if (role !== 'ADMIN' && role !== 'OPERATOR' && role !== 'TEACHER') {
+    next(new AppError('role must be ADMIN, OPERATOR, or TEACHER', 400, 'INVALID_REQUEST'));
     return;
   }
   if (roleId !== undefined && roleId !== null) {
@@ -47,8 +47,8 @@ export function validateUpdateAdminUser(req: Request, _res: Response, next: Next
     roleId?: unknown;
   };
 
-  if (role !== undefined && role !== 'ADMIN' && role !== 'OPERATOR') {
-    next(new AppError('role must be ADMIN or OPERATOR', 400, 'INVALID_REQUEST'));
+  if (role !== undefined && role !== 'ADMIN' && role !== 'OPERATOR' && role !== 'TEACHER') {
+    next(new AppError('role must be ADMIN, OPERATOR, or TEACHER', 400, 'INVALID_REQUEST'));
     return;
   }
   if (password !== undefined && password !== '') {

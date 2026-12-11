@@ -78,6 +78,51 @@ export function sha256Hex(input: string | Buffer): string {
   return crypto.createHash('sha256').update(input).digest('hex').toUpperCase();
 }
 
+const AUTH_DOMAIN_PREFIX = Buffer.from('SSC:AUTH:V1', 'ascii'); // 11 bytes
+
+/**
+ * Verifies an ECDSA (secp256r1 + SHA-256) IEEE P1363 signature (64B = R || S)
+ * produced by AUTHENTICATE_CARD (INS=0x52) over 63 bytes:
+ *   "SSC:AUTH:V1"(11B) || cardId(16B) || challenge(32B) || counter(4B big-endian).
+ */
+export function verifyCardAuthSignature(params: {
+  cardId: string;
+  challengeHex: string;
+  counter: number;
+  signature64Hex: string;
+  publicKeyPem: string;
+}): boolean {
+  const cleanUuid = params.cardId.replace(/-/g, '').trim();
+  if (!/^[0-9a-fA-F]{32}$/.test(cleanUuid)) {
+    return false;
+  }
+  const cardIdBuf = Buffer.from(cleanUuid, 'hex');
+  const challengeBuf = Buffer.from(params.challengeHex.trim(), 'hex');
+  const sigBuf = Buffer.from(params.signature64Hex.trim(), 'hex');
+  if (challengeBuf.length !== 32 || sigBuf.length !== 64) {
+    return false;
+  }
+
+  const counterBuf = Buffer.alloc(4);
+  counterBuf.writeUInt32BE(params.counter >>> 0, 0);
+
+  const data63Bytes = Buffer.concat([AUTH_DOMAIN_PREFIX, cardIdBuf, challengeBuf, counterBuf]);
+
+  try {
+    return crypto.verify(
+      'sha256',
+      data63Bytes,
+      {
+        key: params.publicKeyPem,
+        dsaEncoding: 'ieee-p1363',
+      },
+      sigBuf
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function randomHex(byteLength: number): string {
   return crypto.randomBytes(byteLength).toString('hex').toUpperCase();
 }

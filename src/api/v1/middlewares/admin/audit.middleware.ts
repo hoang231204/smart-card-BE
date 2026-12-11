@@ -38,6 +38,12 @@ function resolveAdminAuditAction(method: string, path: string): { action: string
     if (p.endsWith('/status')) return { action: 'ADMIN_WALLET_STATUS', label: 'Đổi trạng thái ví' };
     if (m === 'DELETE') return { action: 'ADMIN_WALLET_DELETE', label: 'Xóa ví' };
   }
+  if (p.startsWith('/attendance')) {
+    if (p.endsWith('/tap')) return { action: 'TEACHER_ATTENDANCE_TAP', label: 'Điểm danh quẹt thẻ' };
+    if (p.endsWith('/students/import')) return { action: 'TEACHER_CLASS_IMPORT', label: 'Import danh sách sinh viên lớp học' };
+    if (m === 'POST') return { action: 'TEACHER_CLASS_CREATE', label: 'Tạo lớp học' };
+    if (m === 'DELETE') return { action: 'TEACHER_CLASS_DELETE', label: 'Xóa lớp học' };
+  }
   if (p.startsWith('/orders')) {
     if (m === 'POST') return { action: 'ADMIN_ORDER_CREATE', label: 'Tạo đơn hàng' };
   }
