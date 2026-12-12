@@ -40,7 +40,25 @@ function resolveAdminAuditAction(method: string, path: string): { action: string
   }
   if (p.startsWith('/attendance')) {
     if (p.endsWith('/tap')) return { action: 'TEACHER_ATTENDANCE_TAP', label: 'Điểm danh quẹt thẻ' };
-    if (p.endsWith('/students/import')) return { action: 'TEACHER_CLASS_IMPORT', label: 'Import danh sách sinh viên lớp học' };
+    if (p.includes('/sessions/') && p.endsWith('/status')) {
+      return { action: 'TEACHER_SESSION_STATUS', label: 'Khóa/mở khóa ca học' };
+    }
+    if (p.includes('/sessions/') && (m === 'PUT' || m === 'PATCH')) {
+      return { action: 'TEACHER_SESSION_UPDATE', label: 'Cập nhật ca học' };
+    }
+    if (p.endsWith('/sessions')) return { action: 'TEACHER_SESSION_CREATE', label: 'Tạo ca học' };
+    if (p.includes('/sessions/') && m === 'DELETE') {
+      return { action: 'TEACHER_SESSION_DELETE', label: 'Xóa ca học' };
+    }
+    if (p.endsWith('/students/import')) {
+      return { action: 'TEACHER_CLASS_IMPORT', label: 'Import danh sách sinh viên lớp học' };
+    }
+    if (p.includes('/classrooms/') && p.endsWith('/status')) {
+      return { action: 'TEACHER_CLASS_STATUS', label: 'Khóa/mở khóa lớp học' };
+    }
+    if (p.includes('/classrooms/') && (m === 'PUT' || m === 'PATCH')) {
+      return { action: 'TEACHER_CLASS_UPDATE', label: 'Cập nhật lớp học' };
+    }
     if (m === 'POST') return { action: 'TEACHER_CLASS_CREATE', label: 'Tạo lớp học' };
     if (m === 'DELETE') return { action: 'TEACHER_CLASS_DELETE', label: 'Xóa lớp học' };
   }

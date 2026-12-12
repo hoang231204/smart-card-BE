@@ -2,85 +2,81 @@ import { Request, Response } from 'express';
 import { AppError } from '../../middlewares/errorHandler';
 import {
   AttendanceStudentInput,
+  createAttendanceSession,
   createClassroom,
+  deleteAttendanceSession,
   deleteClassroom,
+  getAttendanceDashboardSummary,
+  getAttendanceSessionDetail,
   getClassroomDetail,
   importStudentsToClassroom,
   listClassrooms,
   listMyStudentAttendances,
-  tapCardForAttendance,
+  tapSessionAttendance,
+  updateAttendanceSession,
+  updateAttendanceSessionStatus,
+  updateClassroom,
+  updateClassroomStatus,
 } from '../../services/attendance.service';
 
-function parseClassroomId(raw: string): number {
+function parsePositiveId(raw: string, label: string): number {
   const id = Number(raw);
   if (!Number.isInteger(id) || id <= 0) {
-    throw new AppError('Invalid classroom id', 400, 'INVALID_REQUEST');
+    throw new AppError(`Invalid ${label}`, 400, 'INVALID_REQUEST');
   }
   return id;
 }
 
-export async function handleListClassrooms(req: Request, res: Response): Promise<void> {
+export async function handleGetAttendanceSummary(req: Request, res: Response): Promise<void> {
   const date = typeof req.query.date === 'string' ? req.query.date : undefined;
-  const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-
-  const data = await listClassrooms({
+  const data = await getAttendanceDashboardSummary({
     requesterUserId: req.user!.userId,
     requesterRole: req.user!.role,
     date,
+  });
+  res.status(200).json({ success: true, data });
+}
+
+export async function handleListClassrooms(req: Request, res: Response): Promise<void> {
+  const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+  const data = await listClassrooms({
+    requesterUserId: req.user!.userId,
+    requesterRole: req.user!.role,
     search,
   });
-
   res.status(200).json({ success: true, data });
 }
 
 export async function handleCreateClassroom(req: Request, res: Response): Promise<void> {
-  const { name, room, date, startTime, endTime, lateGraceMinutes, students } = (req.body ?? {}) as {
+  const { name, students } = (req.body ?? {}) as {
     name?: string;
-    room?: string;
-    date?: string;
-    startTime?: string;
-    endTime?: string;
-    lateGraceMinutes?: number;
     students?: AttendanceStudentInput[];
   };
-
-  if (!name || !room || !date || !startTime || !endTime) {
-    throw new AppError(
-      'name, room, date, startTime, and endTime are required',
-      400,
-      'INVALID_REQUEST'
-    );
+  if (!name || !name.trim()) {
+    throw new AppError('Tên lớp học (name) là bắt buộc.', 400, 'INVALID_REQUEST');
   }
 
   const created = await createClassroom({
     teacherId: req.user!.userId,
     name,
-    room,
-    date,
-    startTime,
-    endTime,
-    lateGraceMinutes,
     students: Array.isArray(students) ? students : [],
   });
-
   res.status(201).json({ success: true, data: created });
 }
 
 export async function handleGetClassroomDetail(req: Request, res: Response): Promise<void> {
-  const classroomId = parseClassroomId(String(req.params.id));
+  const classroomId = parsePositiveId(String(req.params.id), 'classroom id');
   const detail = await getClassroomDetail({
     classroomId,
     requesterUserId: req.user!.userId,
     requesterRole: req.user!.role,
   });
-
   res.status(200).json({ success: true, data: detail });
 }
 
 export async function handleImportClassroomStudents(req: Request, res: Response): Promise<void> {
-  const classroomId = parseClassroomId(String(req.params.id));
+  const classroomId = parsePositiveId(String(req.params.id), 'classroom id');
   const { students } = (req.body ?? {}) as { students?: AttendanceStudentInput[] };
-
   if (!Array.isArray(students) || students.length === 0) {
     throw new AppError('students array is required', 400, 'INVALID_REQUEST');
   }
@@ -91,12 +87,90 @@ export async function handleImportClassroomStudents(req: Request, res: Response)
     requesterRole: req.user!.role,
     students,
   });
-
   res.status(200).json({ success: true, data: result });
 }
 
-export async function handleTapClassroomAttendance(req: Request, res: Response): Promise<void> {
-  const classroomId = parseClassroomId(String(req.params.id));
+export async function handleUpdateClassroom(req: Request, res: Response): Promise<void> {
+  const classroomId = parsePositiveId(String(req.params.id), 'classroom id');
+  const { name } = (req.body ?? {}) as { name?: string };
+  if (!name || !name.trim()) {
+    throw new AppError('Tên lớp học (name) là bắt buộc.', 400, 'INVALID_REQUEST');
+  }
+  const updated = await updateClassroom({
+    classroomId,
+    requesterUserId: req.user!.userId,
+    requesterRole: req.user!.role,
+    name,
+  });
+  res.status(200).json({ success: true, data: updated });
+}
+
+export async function handleUpdateClassroomStatus(req: Request, res: Response): Promise<void> {
+  const classroomId = parsePositiveId(String(req.params.id), 'classroom id');
+  const { status } = (req.body ?? {}) as { status?: 'ACTIVE' | 'LOCKED' };
+  if (status !== 'ACTIVE' && status !== 'LOCKED') {
+    throw new AppError('status must be ACTIVE or LOCKED', 400, 'INVALID_REQUEST');
+  }
+  const updated = await updateClassroomStatus({
+    classroomId,
+    requesterUserId: req.user!.userId,
+    requesterRole: req.user!.role,
+    status,
+  });
+  res.status(200).json({ success: true, data: updated });
+}
+
+export async function handleDeleteClassroom(req: Request, res: Response): Promise<void> {
+  const classroomId = parsePositiveId(String(req.params.id), 'classroom id');
+  const result = await deleteClassroom({
+    classroomId,
+    requesterUserId: req.user!.userId,
+    requesterRole: req.user!.role,
+  });
+  res.status(200).json({ success: true, data: result });
+}
+
+export async function handleCreateAttendanceSession(req: Request, res: Response): Promise<void> {
+  const classroomId = parsePositiveId(String(req.params.id), 'classroom id');
+  const { title, room, date, startTime, endTime, lateGraceMinutes } = (req.body ?? {}) as {
+    title?: string;
+    room?: string;
+    date?: string;
+    startTime?: string;
+    endTime?: string;
+    lateGraceMinutes?: number;
+  };
+
+  if (!room || !date || !startTime || !endTime) {
+    throw new AppError('room, date, startTime, and endTime are required', 400, 'INVALID_REQUEST');
+  }
+
+  const session = await createAttendanceSession({
+    classroomId,
+    requesterUserId: req.user!.userId,
+    requesterRole: req.user!.role,
+    title,
+    room,
+    date,
+    startTime,
+    endTime,
+    lateGraceMinutes,
+  });
+  res.status(201).json({ success: true, data: session });
+}
+
+export async function handleGetAttendanceSessionDetail(req: Request, res: Response): Promise<void> {
+  const sessionId = parsePositiveId(String(req.params.sessionId), 'session id');
+  const detail = await getAttendanceSessionDetail({
+    sessionId,
+    requesterUserId: req.user!.userId,
+    requesterRole: req.user!.role,
+  });
+  res.status(200).json({ success: true, data: detail });
+}
+
+export async function handleTapSessionAttendance(req: Request, res: Response): Promise<void> {
+  const sessionId = parsePositiveId(String(req.params.sessionId), 'session id');
   const { phase, studentCode, cardId, cardNumber, tapTime, simulate } = (req.body ?? {}) as {
     phase?: 'CHECK_IN' | 'CHECK_OUT';
     studentCode?: string;
@@ -105,13 +179,12 @@ export async function handleTapClassroomAttendance(req: Request, res: Response):
     tapTime?: string;
     simulate?: boolean;
   };
-
   if (!phase) {
     throw new AppError('phase (CHECK_IN | CHECK_OUT) is required', 400, 'INVALID_REQUEST');
   }
 
-  const result = await tapCardForAttendance({
-    classroomId,
+  const result = await tapSessionAttendance({
+    sessionId,
     requesterUserId: req.user!.userId,
     requesterRole: req.user!.role,
     phase,
@@ -121,18 +194,58 @@ export async function handleTapClassroomAttendance(req: Request, res: Response):
     tapTime,
     simulate,
   });
-
   res.status(200).json({ success: true, data: result });
 }
 
-export async function handleDeleteClassroom(req: Request, res: Response): Promise<void> {
-  const classroomId = parseClassroomId(String(req.params.id));
-  const result = await deleteClassroom({
-    classroomId,
+export async function handleUpdateAttendanceSession(req: Request, res: Response): Promise<void> {
+  const sessionId = parsePositiveId(String(req.params.sessionId), 'session id');
+  const { title, room, date, startTime, endTime, lateGraceMinutes } = (req.body ?? {}) as {
+    title?: string;
+    room?: string;
+    date?: string;
+    startTime?: string;
+    endTime?: string;
+    lateGraceMinutes?: number;
+  };
+  const updated = await updateAttendanceSession({
+    sessionId,
+    requesterUserId: req.user!.userId,
+    requesterRole: req.user!.role,
+    title,
+    room,
+    date,
+    startTime,
+    endTime,
+    lateGraceMinutes,
+  });
+  res.status(200).json({ success: true, data: updated });
+}
+
+export async function handleUpdateAttendanceSessionStatus(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const sessionId = parsePositiveId(String(req.params.sessionId), 'session id');
+  const { status } = (req.body ?? {}) as { status?: 'ACTIVE' | 'LOCKED' };
+  if (status !== 'ACTIVE' && status !== 'LOCKED') {
+    throw new AppError('status must be ACTIVE or LOCKED', 400, 'INVALID_REQUEST');
+  }
+  const updated = await updateAttendanceSessionStatus({
+    sessionId,
+    requesterUserId: req.user!.userId,
+    requesterRole: req.user!.role,
+    status,
+  });
+  res.status(200).json({ success: true, data: updated });
+}
+
+export async function handleDeleteAttendanceSession(req: Request, res: Response): Promise<void> {
+  const sessionId = parsePositiveId(String(req.params.sessionId), 'session id');
+  const result = await deleteAttendanceSession({
+    sessionId,
     requesterUserId: req.user!.userId,
     requesterRole: req.user!.role,
   });
-
   res.status(200).json({ success: true, data: result });
 }
 

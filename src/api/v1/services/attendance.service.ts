@@ -1,6 +1,14 @@
 import { Op, Transaction as SequelizeTx } from 'sequelize';
 import { AppError } from '../middlewares/errorHandler';
-import { Card, Classroom, ClassroomAttendance, sequelize, User } from '../models';
+import {
+  AttendanceSession,
+  Card,
+  Classroom,
+  ClassroomAttendance,
+  ClassroomStudent,
+  sequelize,
+  User,
+} from '../models';
 import type {
   AttendanceCheckInStatus,
   AttendanceCheckOutStatus,
@@ -26,6 +34,51 @@ export interface AttendanceStats {
   completed: number;
   present: number;
   attendanceRate: number;
+}
+
+export interface SerializedClassroomStudent {
+  id: number;
+  classroomId: number;
+  studentCode: string;
+  fullName: string;
+  className: string | null;
+  cardNumber: string | null;
+  cardId: string | null;
+}
+
+export interface SerializedAttendanceRecord {
+  id: number;
+  classroomId: number;
+  sessionId: number | null;
+  studentCode: string;
+  fullName: string;
+  className: string | null;
+  cardNumber: string | null;
+  cardId: string | null;
+  checkInTime: string | null;
+  checkInStatus: AttendanceCheckInStatus;
+  lateMinutes: number;
+  checkInCounter: number | null;
+  checkOutTime: string | null;
+  checkOutStatus: AttendanceCheckOutStatus;
+  checkOutCounter: number | null;
+  completed: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SerializedAttendanceSessionSummary {
+  id: number;
+  classroomId: number;
+  title: string;
+  status: 'ACTIVE' | 'LOCKED';
+  room: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  lateGraceMinutes: number;
+  stats: AttendanceStats;
+  createdAt: Date;
 }
 
 function parseHHmmToMinutes(hhmm: string): number {
@@ -70,30 +123,23 @@ function computeStats(rows: ClassroomAttendance[]): AttendanceStats {
   };
 }
 
-export interface SerializedAttendanceRecord {
-  id: number;
-  classroomId: number;
-  studentCode: string;
-  fullName: string;
-  className: string | null;
-  cardNumber: string | null;
-  cardId: string | null;
-  checkInTime: string | null;
-  checkInStatus: AttendanceCheckInStatus;
-  lateMinutes: number;
-  checkInCounter: number | null;
-  checkOutTime: string | null;
-  checkOutStatus: AttendanceCheckOutStatus;
-  checkOutCounter: number | null;
-  completed: boolean;
-  createdAt: Date;
-  updatedAt: Date;
+function serializeRosterRow(row: ClassroomStudent): SerializedClassroomStudent {
+  return {
+    id: Number(row.id),
+    classroomId: Number(row.classroomId),
+    studentCode: row.studentCode,
+    fullName: row.fullName,
+    className: row.className ?? null,
+    cardNumber: row.cardNumber ?? null,
+    cardId: row.cardId ?? null,
+  };
 }
 
 function serializeAttendanceRow(row: ClassroomAttendance): SerializedAttendanceRecord {
   return {
     id: Number(row.id),
     classroomId: Number(row.classroomId),
+    sessionId: row.sessionId !== null && row.sessionId !== undefined ? Number(row.sessionId) : null,
     studentCode: row.studentCode,
     fullName: row.fullName,
     className: row.className ?? null,
@@ -166,49 +212,43 @@ async function resolveActiveCardMapByStudentCodes(
   return map;
 }
 
+// ============================================================
+// 1. CLASSROOMS (Lớp học: Tên lớp + Danh sách sinh viên từ Excel)
+// ============================================================
+
 export async function listClassrooms(params: {
   requesterUserId: number;
   requesterRole: string;
-  date?: string;
   search?: string;
 }) {
-  const { requesterUserId, requesterRole, date, search } = params;
+  const { requesterUserId, requesterRole, search } = params;
   const where: Record<string, unknown> = {};
 
-  // Each teacher only sees classrooms created by themselves; ADMIN sees all
   if (requesterRole !== 'ADMIN') {
     where.teacherId = requesterUserId;
   }
-  if (date?.trim()) {
-    where.classDate = date.trim();
-  }
   if (search?.trim()) {
-    const pattern = `%${search.trim()}%`;
-    where[Op.or as unknown as string] = [
-      { name: { [Op.like]: pattern } },
-      { room: { [Op.like]: pattern } },
-    ];
+    where.name = { [Op.like]: `%${search.trim()}%` };
   }
 
   const classrooms = await Classroom.findAll({
     where,
-    order: [
-      ['classDate', 'DESC'],
-      ['createdAt', 'DESC'],
-    ],
+    order: [['createdAt', 'DESC']],
   });
 
-  if (classrooms.length === 0) {
-    return [];
-  }
+  if (classrooms.length === 0) return [];
 
   const classIds = classrooms.map((c) => Number(c.id));
   const teacherIds = Array.from(new Set(classrooms.map((c) => Number(c.teacherId))));
 
-  const [allRows, teachers] = await Promise.all([
-    ClassroomAttendance.findAll({
+  const [rosterRows, sessionRows, teachers] = await Promise.all([
+    ClassroomStudent.findAll({
       where: { classroomId: { [Op.in]: classIds } },
-      order: [['studentCode', 'ASC']],
+      attributes: ['classroomId'],
+    }),
+    AttendanceSession.findAll({
+      where: { classroomId: { [Op.in]: classIds } },
+      attributes: ['classroomId'],
     }),
     User.findAll({
       where: { id: { [Op.in]: teacherIds } },
@@ -217,28 +257,27 @@ export async function listClassrooms(params: {
   ]);
 
   const teacherNameById = new Map(teachers.map((t) => [Number(t.id), t.username]));
-  const rowsByClassId = new Map<number, ClassroomAttendance[]>();
-  for (const r of allRows) {
+  const studentCountByClass = new Map<number, number>();
+  for (const r of rosterRows) {
     const cid = Number(r.classroomId);
-    const list = rowsByClassId.get(cid) ?? [];
-    list.push(r);
-    rowsByClassId.set(cid, list);
+    studentCountByClass.set(cid, (studentCountByClass.get(cid) ?? 0) + 1);
+  }
+  const sessionCountByClass = new Map<number, number>();
+  for (const s of sessionRows) {
+    const cid = Number(s.classroomId);
+    sessionCountByClass.set(cid, (sessionCountByClass.get(cid) ?? 0) + 1);
   }
 
   return classrooms.map((c) => {
     const cid = Number(c.id);
-    const rows = rowsByClassId.get(cid) ?? [];
     return {
       id: cid,
       name: c.name,
-      room: c.room,
-      date: c.classDate,
-      startTime: c.startTime,
-      endTime: c.endTime,
-      lateGraceMinutes: Number(c.lateGraceMinutes),
+      status: (c.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
       teacherId: Number(c.teacherId),
       teacherUsername: teacherNameById.get(Number(c.teacherId)) ?? `user_${c.teacherId}`,
-      stats: computeStats(rows),
+      studentCount: studentCountByClass.get(cid) ?? 0,
+      sessionCount: sessionCountByClass.get(cid) ?? 0,
       createdAt: c.createdAt as Date,
       updatedAt: c.updatedAt as Date,
     };
@@ -248,29 +287,13 @@ export async function listClassrooms(params: {
 export async function createClassroom(params: {
   teacherId: number;
   name: string;
-  room: string;
-  date: string;
-  startTime: string;
-  endTime: string;
-  lateGraceMinutes?: number;
   students?: AttendanceStudentInput[];
 }) {
   const name = params.name.trim();
-  const room = params.room.trim();
-  const classDate = params.date.trim();
-  const startTime = params.startTime.trim();
-  const endTime = params.endTime.trim();
-
-  if (!name || !room || !classDate) {
-    throw new AppError('Tên lớp, phòng học và ngày học là bắt buộc.', 400, 'INVALID_REQUEST');
-  }
-  const startMin = parseHHmmToMinutes(startTime);
-  const endMin = parseHHmmToMinutes(endTime);
-  if (Number.isNaN(startMin) || Number.isNaN(endMin) || endMin <= startMin) {
-    throw new AppError('Giờ vào và giờ ra không hợp lệ (giờ ra phải lớn hơn giờ vào).', 400, 'INVALID_TIME_RANGE');
+  if (!name) {
+    throw new AppError('Tên lớp học là bắt buộc.', 400, 'INVALID_REQUEST');
   }
 
-  const grace = Math.max(0, Math.min(60, Number(params.lateGraceMinutes ?? 10) || 10));
   const cleanStudents = sanitizeStudentInputs(params.students);
   const activeCardMap = await resolveActiveCardMapByStudentCodes(
     cleanStudents.map((s) => s.studentCode)
@@ -280,18 +303,18 @@ export async function createClassroom(params: {
     const classroom = await Classroom.create(
       {
         name: name.slice(0, 255),
-        room: room.slice(0, 128),
-        classDate,
-        startTime,
-        endTime,
-        lateGraceMinutes: grace,
+        room: null,
+        classDate: null,
+        startTime: null,
+        endTime: null,
+        lateGraceMinutes: 10,
         teacherId: params.teacherId,
       },
       { transaction: t }
     );
 
     if (cleanStudents.length > 0) {
-      await ClassroomAttendance.bulkCreate(
+      await ClassroomStudent.bulkCreate(
         cleanStudents.map((s) => {
           const matchedCard = activeCardMap.get(s.studentCode);
           return {
@@ -301,10 +324,6 @@ export async function createClassroom(params: {
             className: s.className ?? null,
             cardNumber: s.cardNumber || matchedCard?.cardNumber || null,
             cardId: matchedCard?.cardId ?? null,
-            checkInStatus: 'ABSENT' as AttendanceCheckInStatus,
-            lateMinutes: 0,
-            checkOutStatus: 'NOT_CHECKED_OUT' as AttendanceCheckOutStatus,
-            completed: false,
           };
         }),
         { transaction: t }
@@ -332,26 +351,64 @@ export async function getClassroomDetail(params: {
   }
   assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
 
-  const [rows, teacher] = await Promise.all([
-    ClassroomAttendance.findAll({
+  const [rosterRows, sessionRows, teacher] = await Promise.all([
+    ClassroomStudent.findAll({
       where: { classroomId: Number(classroom.id) },
       order: [['studentCode', 'ASC']],
+    }),
+    AttendanceSession.findAll({
+      where: { classroomId: Number(classroom.id) },
+      order: [
+        ['sessionDate', 'DESC'],
+        ['createdAt', 'DESC'],
+      ],
     }),
     User.findByPk(classroom.teacherId, { attributes: ['id', 'username'] }),
   ]);
 
+  const sessionIds = sessionRows.map((s) => Number(s.id));
+  const allAttendanceRows =
+    sessionIds.length > 0
+      ? await ClassroomAttendance.findAll({
+          where: { sessionId: { [Op.in]: sessionIds } },
+        })
+      : [];
+
+  const rowsBySessionId = new Map<number, ClassroomAttendance[]>();
+  for (const r of allAttendanceRows) {
+    const sid = Number(r.sessionId ?? 0);
+    const list = rowsBySessionId.get(sid) ?? [];
+    list.push(r);
+    rowsBySessionId.set(sid, list);
+  }
+
+  const sessions: SerializedAttendanceSessionSummary[] = sessionRows.map((s) => {
+    const sid = Number(s.id);
+    return {
+      id: sid,
+      classroomId: Number(s.classroomId),
+      title: s.title,
+      status: (s.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
+      room: s.room,
+      date: s.sessionDate,
+      startTime: s.startTime,
+      endTime: s.endTime,
+      lateGraceMinutes: Number(s.lateGraceMinutes),
+      stats: computeStats(rowsBySessionId.get(sid) ?? []),
+      createdAt: s.createdAt as Date,
+    };
+  });
+
   return {
     id: Number(classroom.id),
     name: classroom.name,
-    room: classroom.room,
-    date: classroom.classDate,
-    startTime: classroom.startTime,
-    endTime: classroom.endTime,
-    lateGraceMinutes: Number(classroom.lateGraceMinutes),
+    status: (classroom.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
     teacherId: Number(classroom.teacherId),
     teacherUsername: teacher?.username ?? `user_${classroom.teacherId}`,
-    stats: computeStats(rows),
-    students: rows.map(serializeAttendanceRow),
+    studentCount: rosterRows.length,
+    sessionCount: sessions.length,
+    students: rosterRows.map(serializeRosterRow),
+    sessions,
     createdAt: classroom.createdAt as Date,
     updatedAt: classroom.updatedAt as Date,
   };
@@ -368,13 +425,16 @@ export async function importStudentsToClassroom(params: {
     throw new AppError(`Classroom not found: ${params.classroomId}`, 404, 'CLASSROOM_NOT_FOUND');
   }
   assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
+  if (classroom.status === 'LOCKED') {
+    throw new AppError('Lớp học đang bị khóa, không thể import thêm sinh viên.', 423, 'CLASSROOM_LOCKED');
+  }
 
   const cleanStudents = sanitizeStudentInputs(params.students);
   if (cleanStudents.length === 0) {
     throw new AppError('Danh sách sinh viên import trống hoặc không hợp lệ.', 400, 'INVALID_REQUEST');
   }
 
-  const existing = await ClassroomAttendance.findAll({
+  const existing = await ClassroomStudent.findAll({
     where: { classroomId: Number(classroom.id) },
     attributes: ['studentCode'],
   });
@@ -385,7 +445,7 @@ export async function importStudentsToClassroom(params: {
     const activeCardMap = await resolveActiveCardMapByStudentCodes(
       toInsert.map((s) => s.studentCode)
     );
-    await ClassroomAttendance.bulkCreate(
+    await ClassroomStudent.bulkCreate(
       toInsert.map((s) => {
         const matchedCard = activeCardMap.get(s.studentCode);
         return {
@@ -395,10 +455,6 @@ export async function importStudentsToClassroom(params: {
           className: s.className ?? null,
           cardNumber: s.cardNumber || matchedCard?.cardNumber || null,
           cardId: matchedCard?.cardId ?? null,
-          checkInStatus: 'ABSENT' as AttendanceCheckInStatus,
-          lateMinutes: 0,
-          checkOutStatus: 'NOT_CHECKED_OUT' as AttendanceCheckOutStatus,
-          completed: false,
         };
       })
     );
@@ -417,28 +473,357 @@ export async function importStudentsToClassroom(params: {
   };
 }
 
-/**
- * Tap card at classroom reader for CHECK_IN (đầu giờ) or CHECK_OUT (cuối giờ).
- * - Uses PIN-less Java Card APDU AUTHENTICATE_CARD (INS=0x52) + ECDSA P-256 verification
- *   when the student has an ACTIVE card on Simulator (unless simulate=true).
- * - Automatically sets `completed = true` iff checkInStatus === 'ON_TIME' && checkOutStatus === 'CHECKED_OUT'.
- */
-export async function tapCardForAttendance(params: {
+export async function updateClassroom(params: {
   classroomId: number;
   requesterUserId: number;
   requesterRole: string;
-  phase: 'CHECK_IN' | 'CHECK_OUT';
-  studentCode?: string;
-  cardId?: string;
-  cardNumber?: string;
-  tapTime?: string; // Optional HH:mm:ss override for testing
-  simulate?: boolean;
+  name: string;
 }) {
   const classroom = await Classroom.findByPk(params.classroomId);
   if (!classroom) {
     throw new AppError(`Classroom not found: ${params.classroomId}`, 404, 'CLASSROOM_NOT_FOUND');
   }
   assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
+
+  const trimmedName = params.name.trim();
+  if (!trimmedName) {
+    throw new AppError('Tên lớp học là bắt buộc.', 400, 'INVALID_REQUEST');
+  }
+
+  await classroom.update({ name: trimmedName.slice(0, 255) });
+  return getClassroomDetail({
+    classroomId: Number(classroom.id),
+    requesterUserId: params.requesterUserId,
+    requesterRole: params.requesterRole,
+  });
+}
+
+export async function updateClassroomStatus(params: {
+  classroomId: number;
+  requesterUserId: number;
+  requesterRole: string;
+  status: 'ACTIVE' | 'LOCKED';
+}) {
+  if (params.status !== 'ACTIVE' && params.status !== 'LOCKED') {
+    throw new AppError('status must be ACTIVE or LOCKED', 400, 'INVALID_REQUEST');
+  }
+  const classroom = await Classroom.findByPk(params.classroomId);
+  if (!classroom) {
+    throw new AppError(`Classroom not found: ${params.classroomId}`, 404, 'CLASSROOM_NOT_FOUND');
+  }
+  assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
+
+  await classroom.update({ status: params.status });
+  return getClassroomDetail({
+    classroomId: Number(classroom.id),
+    requesterUserId: params.requesterUserId,
+    requesterRole: params.requesterRole,
+  });
+}
+
+export async function deleteClassroom(params: {
+  classroomId: number;
+  requesterUserId: number;
+  requesterRole: string;
+}) {
+  const classroom = await Classroom.findByPk(params.classroomId);
+  if (!classroom) {
+    throw new AppError(`Classroom not found: ${params.classroomId}`, 404, 'CLASSROOM_NOT_FOUND');
+  }
+  assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
+
+  // Explicitly cascade-delete attendances, sessions, roster students, and classroom atomically
+  await sequelize.transaction(async (t) => {
+    const cid = Number(classroom.id);
+    await ClassroomAttendance.destroy({ where: { classroomId: cid }, transaction: t });
+    await AttendanceSession.destroy({ where: { classroomId: cid }, transaction: t });
+    await ClassroomStudent.destroy({ where: { classroomId: cid }, transaction: t });
+    await classroom.destroy({ transaction: t });
+  });
+
+  return { deleted: true };
+}
+
+// ============================================================
+// 2. ATTENDANCE SESSIONS (Buổi điểm danh trong lớp: Phòng, Giờ vào, Giờ ra)
+// ============================================================
+
+export async function createAttendanceSession(params: {
+  classroomId: number;
+  requesterUserId: number;
+  requesterRole: string;
+  title?: string;
+  room: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  lateGraceMinutes?: number;
+}) {
+  const classroom = await Classroom.findByPk(params.classroomId);
+  if (!classroom) {
+    throw new AppError(`Classroom not found: ${params.classroomId}`, 404, 'CLASSROOM_NOT_FOUND');
+  }
+  assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
+  if (classroom.status === 'LOCKED') {
+    throw new AppError('Lớp học đang bị khóa, không thể tạo thêm ca học mới.', 423, 'CLASSROOM_LOCKED');
+  }
+
+  const room = params.room.trim();
+  const sessionDate = params.date.trim();
+  const startTime = params.startTime.trim();
+  const endTime = params.endTime.trim();
+
+  if (!room || !sessionDate) {
+    throw new AppError('Phòng học và ngày điểm danh là bắt buộc.', 400, 'INVALID_REQUEST');
+  }
+  const startMin = parseHHmmToMinutes(startTime);
+  const endMin = parseHHmmToMinutes(endTime);
+  if (Number.isNaN(startMin) || Number.isNaN(endMin) || endMin <= startMin) {
+    throw new AppError(
+      'Giờ vào và giờ ra không hợp lệ (giờ ra phải lớn hơn giờ vào).',
+      400,
+      'INVALID_TIME_RANGE'
+    );
+  }
+
+  const grace = Math.max(0, Math.min(60, Number(params.lateGraceMinutes ?? 10) || 10));
+  const [roster, existingCount] = await Promise.all([
+    ClassroomStudent.findAll({
+      where: { classroomId: Number(classroom.id) },
+      order: [['studentCode', 'ASC']],
+    }),
+    AttendanceSession.count({ where: { classroomId: Number(classroom.id) } }),
+  ]);
+
+  const title = (params.title?.trim() || `Buổi ${existingCount + 1}`).slice(0, 150);
+  const activeCardMap = await resolveActiveCardMapByStudentCodes(
+    roster.map((s) => s.studentCode.toUpperCase())
+  );
+
+  const createdSession = await sequelize.transaction(async (t) => {
+    const session = await AttendanceSession.create(
+      {
+        classroomId: Number(classroom.id),
+        title,
+        room: room.slice(0, 128),
+        sessionDate,
+        startTime,
+        endTime,
+        lateGraceMinutes: grace,
+        createdBy: params.requesterUserId,
+      },
+      { transaction: t }
+    );
+
+    if (roster.length > 0) {
+      await ClassroomAttendance.bulkCreate(
+        roster.map((s) => {
+          const matchedCard = activeCardMap.get(s.studentCode.toUpperCase());
+          return {
+            classroomId: Number(classroom.id),
+            sessionId: Number(session.id),
+            studentCode: s.studentCode,
+            fullName: s.fullName,
+            className: s.className ?? null,
+            cardNumber: s.cardNumber || matchedCard?.cardNumber || null,
+            cardId: s.cardId || matchedCard?.cardId || null,
+            checkInStatus: 'ABSENT' as AttendanceCheckInStatus,
+            lateMinutes: 0,
+            checkOutStatus: 'NOT_CHECKED_OUT' as AttendanceCheckOutStatus,
+            completed: false,
+          };
+        }),
+        { transaction: t }
+      );
+    }
+
+    return session;
+  });
+
+  return getAttendanceSessionDetail({
+    sessionId: Number(createdSession.id),
+    requesterUserId: params.requesterUserId,
+    requesterRole: params.requesterRole,
+  });
+}
+
+export async function getAttendanceSessionDetail(params: {
+  sessionId: number;
+  requesterUserId: number;
+  requesterRole: string;
+}) {
+  const session = await AttendanceSession.findByPk(params.sessionId);
+  if (!session) {
+    throw new AppError(`Attendance session not found: ${params.sessionId}`, 404, 'SESSION_NOT_FOUND');
+  }
+
+  const classroom = await Classroom.findByPk(session.classroomId);
+  if (!classroom) {
+    throw new AppError(`Classroom not found: ${session.classroomId}`, 404, 'CLASSROOM_NOT_FOUND');
+  }
+  assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
+
+  const [rows, teacher] = await Promise.all([
+    ClassroomAttendance.findAll({
+      where: { sessionId: Number(session.id) },
+      order: [['studentCode', 'ASC']],
+    }),
+    User.findByPk(classroom.teacherId, { attributes: ['id', 'username'] }),
+  ]);
+
+  return {
+    id: Number(session.id),
+    classroomId: Number(classroom.id),
+    classroomName: classroom.name,
+    classroomStatus: (classroom.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
+    teacherId: Number(classroom.teacherId),
+    teacherUsername: teacher?.username ?? `user_${classroom.teacherId}`,
+    title: session.title,
+    status: (session.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
+    room: session.room,
+    date: session.sessionDate,
+    startTime: session.startTime,
+    endTime: session.endTime,
+    lateGraceMinutes: Number(session.lateGraceMinutes),
+    stats: computeStats(rows),
+    students: rows.map(serializeAttendanceRow),
+    createdAt: session.createdAt as Date,
+  };
+}
+
+export async function updateAttendanceSession(params: {
+  sessionId: number;
+  requesterUserId: number;
+  requesterRole: string;
+  title?: string;
+  room?: string;
+  date?: string;
+  startTime?: string;
+  endTime?: string;
+  lateGraceMinutes?: number;
+}) {
+  const session = await AttendanceSession.findByPk(params.sessionId);
+  if (!session) {
+    throw new AppError(`Attendance session not found: ${params.sessionId}`, 404, 'SESSION_NOT_FOUND');
+  }
+  const classroom = await Classroom.findByPk(session.classroomId);
+  if (!classroom) {
+    throw new AppError(`Classroom not found: ${session.classroomId}`, 404, 'CLASSROOM_NOT_FOUND');
+  }
+  assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
+
+  const nextTitle = params.title !== undefined ? params.title.trim() : session.title;
+  const nextRoom = params.room !== undefined ? params.room.trim() : session.room;
+  const nextDate = params.date !== undefined ? params.date.trim() : session.sessionDate;
+  const nextStart = params.startTime !== undefined ? params.startTime.trim() : session.startTime;
+  const nextEnd = params.endTime !== undefined ? params.endTime.trim() : session.endTime;
+  const nextGrace =
+    params.lateGraceMinutes !== undefined
+      ? Math.max(0, Math.min(60, Number(params.lateGraceMinutes) || 0))
+      : Number(session.lateGraceMinutes);
+
+  if (!nextTitle || !nextRoom || !nextDate) {
+    throw new AppError('Tên ca học, phòng học và ngày học không được để trống.', 400, 'INVALID_REQUEST');
+  }
+  const startMin = parseHHmmToMinutes(nextStart);
+  const endMin = parseHHmmToMinutes(nextEnd);
+  if (Number.isNaN(startMin) || Number.isNaN(endMin) || endMin <= startMin) {
+    throw new AppError('Giờ vào và giờ ra không hợp lệ (giờ ra phải lớn hơn giờ vào).', 400, 'INVALID_TIME_RANGE');
+  }
+
+  await session.update({
+    title: nextTitle.slice(0, 150),
+    room: nextRoom.slice(0, 128),
+    sessionDate: nextDate,
+    startTime: nextStart,
+    endTime: nextEnd,
+    lateGraceMinutes: nextGrace,
+  });
+
+  return getAttendanceSessionDetail({
+    sessionId: Number(session.id),
+    requesterUserId: params.requesterUserId,
+    requesterRole: params.requesterRole,
+  });
+}
+
+export async function updateAttendanceSessionStatus(params: {
+  sessionId: number;
+  requesterUserId: number;
+  requesterRole: string;
+  status: 'ACTIVE' | 'LOCKED';
+}) {
+  if (params.status !== 'ACTIVE' && params.status !== 'LOCKED') {
+    throw new AppError('status must be ACTIVE or LOCKED', 400, 'INVALID_REQUEST');
+  }
+  const session = await AttendanceSession.findByPk(params.sessionId);
+  if (!session) {
+    throw new AppError(`Attendance session not found: ${params.sessionId}`, 404, 'SESSION_NOT_FOUND');
+  }
+  const classroom = await Classroom.findByPk(session.classroomId);
+  if (classroom) {
+    assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
+  }
+  await session.update({ status: params.status });
+  return getAttendanceSessionDetail({
+    sessionId: Number(session.id),
+    requesterUserId: params.requesterUserId,
+    requesterRole: params.requesterRole,
+  });
+}
+
+export async function deleteAttendanceSession(params: {
+  sessionId: number;
+  requesterUserId: number;
+  requesterRole: string;
+}) {
+  const session = await AttendanceSession.findByPk(params.sessionId);
+  if (!session) {
+    throw new AppError(`Attendance session not found: ${params.sessionId}`, 404, 'SESSION_NOT_FOUND');
+  }
+  const classroom = await Classroom.findByPk(session.classroomId);
+  if (classroom) {
+    assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
+  }
+  await sequelize.transaction(async (t) => {
+    await ClassroomAttendance.destroy({ where: { sessionId: Number(session.id) }, transaction: t });
+    await session.destroy({ transaction: t });
+  });
+  return { deleted: true };
+}
+
+/**
+ * Tap card at classroom reader for a specific attendance session (CHECK_IN / CHECK_OUT).
+ * - Uses PIN-less APDU AUTHENTICATE_CARD (0x52) + ECDSA P-256 verification when student has an ACTIVE card.
+ * - Sets `completed = true` iff checkInStatus === 'ON_TIME' && checkOutStatus === 'CHECKED_OUT'.
+ */
+export async function tapSessionAttendance(params: {
+  sessionId: number;
+  requesterUserId: number;
+  requesterRole: string;
+  phase: 'CHECK_IN' | 'CHECK_OUT';
+  studentCode?: string;
+  cardId?: string;
+  cardNumber?: string;
+  tapTime?: string;
+  simulate?: boolean;
+}) {
+  const session = await AttendanceSession.findByPk(params.sessionId);
+  if (!session) {
+    throw new AppError(`Attendance session not found: ${params.sessionId}`, 404, 'SESSION_NOT_FOUND');
+  }
+
+  const classroom = await Classroom.findByPk(session.classroomId);
+  if (!classroom) {
+    throw new AppError(`Classroom not found: ${session.classroomId}`, 404, 'CLASSROOM_NOT_FOUND');
+  }
+  assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
+  if (classroom.status === 'LOCKED') {
+    throw new AppError('Lớp học đang bị khóa, không thể điểm danh.', 423, 'CLASSROOM_LOCKED');
+  }
+  if (session.status === 'LOCKED') {
+    throw new AppError('Ca học này đã bị khóa, không thể quẹt thẻ điểm danh.', 423, 'SESSION_LOCKED');
+  }
 
   if (params.phase !== 'CHECK_IN' && params.phase !== 'CHECK_OUT') {
     throw new AppError('phase must be CHECK_IN or CHECK_OUT', 400, 'INVALID_REQUEST');
@@ -460,12 +845,12 @@ export async function tapCardForAttendance(params: {
 
   const attendanceRow = await ClassroomAttendance.findOne({
     where: {
-      classroomId: Number(classroom.id),
+      sessionId: Number(session.id),
       [Op.or]: lookupOr,
     },
   });
   if (!attendanceRow) {
-    throw new AppError('Sinh viên không có trong danh sách lớp học này.', 404, 'STUDENT_NOT_IN_CLASS');
+    throw new AppError('Sinh viên không có trong buổi điểm danh này.', 404, 'STUDENT_NOT_IN_SESSION');
   }
 
   if (params.phase === 'CHECK_OUT' && attendanceRow.checkInStatus === 'ABSENT') {
@@ -476,7 +861,6 @@ export async function tapCardForAttendance(params: {
     );
   }
 
-  // Locate ACTIVE card for ECDSA AUTHENTICATE_CARD (0x52) verification
   const card = attendanceRow.cardId
     ? await Card.findByPk(attendanceRow.cardId)
     : await Card.findOne({
@@ -490,9 +874,9 @@ export async function tapCardForAttendance(params: {
 
   if (!params.simulate && card && card.cardStatus === 'ACTIVE' && card.publicKeyPem) {
     const challengeHex = randomHex(32);
-    const sessionId = await ensureAppletSelected(card);
+    const simSessionId = await ensureAppletSelected(card);
     const apduRes = await sendApduCommand({
-      sessionId,
+      sessionId: simSessionId,
       cardId: card.cardId,
       commandName: 'AUTHENTICATE_CARD',
       commandHex: encodeAuthenticateCard(challengeHex),
@@ -525,23 +909,23 @@ export async function tapCardForAttendance(params: {
     throw new AppError('tapTime must be in HH:mm or HH:mm:ss format', 400, 'INVALID_REQUEST');
   }
 
-  const startMin = parseHHmmToMinutes(classroom.startTime);
-  const endMin = parseHHmmToMinutes(classroom.endTime);
+  const startMin = parseHHmmToMinutes(session.startTime);
+  const endMin = parseHHmmToMinutes(session.endTime);
 
   let nextCheckInTime = attendanceRow.checkInTime;
-  let nextCheckInStatus = attendanceRow.checkInStatus;
+  let nextCheckInStatus = attendanceRow.checkInStatus as AttendanceCheckInStatus;
   let nextLateMinutes = Number(attendanceRow.lateMinutes ?? 0);
   let nextCheckInCounter = attendanceRow.checkInCounter;
   let nextCheckInSig = attendanceRow.checkInSignatureHex;
 
   let nextCheckOutTime = attendanceRow.checkOutTime;
-  let nextCheckOutStatus = attendanceRow.checkOutStatus;
+  let nextCheckOutStatus = attendanceRow.checkOutStatus as AttendanceCheckOutStatus;
   let nextCheckOutCounter = attendanceRow.checkOutCounter;
   let nextCheckOutSig = attendanceRow.checkOutSignatureHex;
 
   if (params.phase === 'CHECK_IN') {
     const diff = effectiveMin - startMin;
-    if (diff > Number(classroom.lateGraceMinutes)) {
+    if (diff > Number(session.lateGraceMinutes)) {
       nextCheckInStatus = 'LATE';
       nextLateMinutes = diff;
     } else {
@@ -558,7 +942,6 @@ export async function tapCardForAttendance(params: {
     if (verifiedSignatureHex !== null) nextCheckOutSig = verifiedSignatureHex;
   }
 
-  // Completed = true ONLY when checked in ON_TIME AND checked out on time (CHECKED_OUT)
   const completed = nextCheckInStatus === 'ON_TIME' && nextCheckOutStatus === 'CHECKED_OUT';
 
   const updatedRow = await sequelize.transaction(async (t) => {
@@ -610,7 +993,7 @@ export async function tapCardForAttendance(params: {
   });
 
   const allRows = await ClassroomAttendance.findAll({
-    where: { classroomId: Number(classroom.id) },
+    where: { sessionId: Number(session.id) },
   });
 
   return {
@@ -620,28 +1003,135 @@ export async function tapCardForAttendance(params: {
   };
 }
 
-export async function deleteClassroom(params: {
-  classroomId: number;
+// ============================================================
+// 3. ATTENDANCE DASHBOARD SUMMARY (ADMIN & TEACHER)
+// ============================================================
+
+export async function getAttendanceDashboardSummary(params: {
   requesterUserId: number;
   requesterRole: string;
+  date?: string;
 }) {
-  const classroom = await Classroom.findByPk(params.classroomId);
-  if (!classroom) {
-    throw new AppError(`Classroom not found: ${params.classroomId}`, 404, 'CLASSROOM_NOT_FOUND');
+  const today = params.date?.trim() || new Date().toISOString().slice(0, 10);
+  const classWhere: Record<string, unknown> = {};
+  if (params.requesterRole !== 'ADMIN') {
+    classWhere.teacherId = params.requesterUserId;
   }
-  assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
-  await classroom.destroy();
-  return { deleted: true };
+
+  const classrooms = await Classroom.findAll({
+    where: classWhere,
+    order: [['createdAt', 'DESC']],
+  });
+
+  const classIds = classrooms.map((c) => Number(c.id));
+  const classNameById = new Map(classrooms.map((c) => [Number(c.id), c.name]));
+  const totalClassrooms = classrooms.length;
+  const activeClassrooms = classrooms.filter((c) => (c.status ?? 'ACTIVE') === 'ACTIVE').length;
+
+  if (classIds.length === 0) {
+    return {
+      date: today,
+      totalClassrooms: 0,
+      activeClassrooms: 0,
+      totalStudentsInClasses: 0,
+      totalSessions: 0,
+      todaySessionsCount: 0,
+      todayStats: computeStats([]),
+      todaySessions: [],
+      recentSessions: [],
+    };
+  }
+
+  const [totalStudentsInClasses, allSessions] = await Promise.all([
+    ClassroomStudent.count({ where: { classroomId: { [Op.in]: classIds } } }),
+    AttendanceSession.findAll({
+      where: { classroomId: { [Op.in]: classIds } },
+      order: [
+        ['sessionDate', 'DESC'],
+        ['startTime', 'ASC'],
+        ['createdAt', 'DESC'],
+      ],
+    }),
+  ]);
+
+  const todaySessionsRaw = allSessions.filter((s) => s.sessionDate === today);
+  const relevantSessionIds = Array.from(
+    new Set([
+      ...todaySessionsRaw.map((s) => Number(s.id)),
+      ...allSessions.slice(0, 8).map((s) => Number(s.id)),
+    ])
+  );
+
+  const attendanceRows =
+    relevantSessionIds.length > 0
+      ? await ClassroomAttendance.findAll({
+          where: { sessionId: { [Op.in]: relevantSessionIds } },
+        })
+      : [];
+
+  const rowsBySessionId = new Map<number, ClassroomAttendance[]>();
+  for (const r of attendanceRows) {
+    const sid = Number(r.sessionId ?? 0);
+    const list = rowsBySessionId.get(sid) ?? [];
+    list.push(r);
+    rowsBySessionId.set(sid, list);
+  }
+
+  const todayAttendanceRows: ClassroomAttendance[] = [];
+  for (const s of todaySessionsRaw) {
+    const list = rowsBySessionId.get(Number(s.id)) ?? [];
+    todayAttendanceRows.push(...list);
+  }
+
+  const mapSession = (s: AttendanceSession) => {
+    const sid = Number(s.id);
+    return {
+      id: sid,
+      classroomId: Number(s.classroomId),
+      classroomName: classNameById.get(Number(s.classroomId)) ?? `Lớp #${s.classroomId}`,
+      title: s.title,
+      status: (s.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
+      room: s.room,
+      date: s.sessionDate,
+      startTime: s.startTime,
+      endTime: s.endTime,
+      stats: computeStats(rowsBySessionId.get(sid) ?? []),
+    };
+  };
+
+  return {
+    date: today,
+    totalClassrooms,
+    activeClassrooms,
+    totalStudentsInClasses,
+    totalSessions: allSessions.length,
+    todaySessionsCount: todaySessionsRaw.length,
+    todayStats: computeStats(todayAttendanceRows),
+    todaySessions: todaySessionsRaw.map(mapSession),
+    recentSessions: allSessions.slice(0, 6).map(mapSession),
+  };
 }
+
+// ============================================================
+// 4. STUDENT ATTENDANCE HISTORY (user-app: GET /api/v1/attendance/me)
+// ============================================================
 
 export async function listMyStudentAttendances(studentCode: string) {
   const rows = await ClassroomAttendance.findAll({
-    where: { studentCode: studentCode.trim().toUpperCase() },
+    where: {
+      studentCode: studentCode.trim().toUpperCase(),
+      sessionId: { [Op.ne]: null },
+    },
     include: [
       {
         model: Classroom,
         as: 'classroom',
-        attributes: ['id', 'name', 'room', 'classDate', 'startTime', 'endTime'],
+        attributes: ['id', 'name'],
+      },
+      {
+        model: AttendanceSession,
+        as: 'session',
+        attributes: ['id', 'title', 'room', 'sessionDate', 'startTime', 'endTime'],
       },
     ],
     order: [['createdAt', 'DESC']],
@@ -649,16 +1139,18 @@ export async function listMyStudentAttendances(studentCode: string) {
 
   return rows.map((row) => {
     const cls = (row as unknown as { classroom?: Classroom }).classroom;
+    const sess = (row as unknown as { session?: AttendanceSession }).session;
     return {
       ...serializeAttendanceRow(row),
       classroom: cls
         ? {
             id: Number(cls.id),
             name: cls.name,
-            room: cls.room,
-            date: cls.classDate,
-            startTime: cls.startTime,
-            endTime: cls.endTime,
+            room: sess?.room ?? '',
+            date: sess?.sessionDate ?? '',
+            startTime: sess?.startTime ?? '',
+            endTime: sess?.endTime ?? '',
+            sessionTitle: sess?.title ?? '',
           }
         : null,
     };

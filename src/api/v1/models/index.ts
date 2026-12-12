@@ -1,9 +1,11 @@
 import { sequelize } from '../../../config/database';
 import { ApduLog } from './ApduLog';
+import { AttendanceSession } from './AttendanceSession';
 import { AuditLog } from './AuditLog';
 import { Card } from './Card';
 import { Classroom } from './Classroom';
 import { ClassroomAttendance } from './ClassroomAttendance';
+import { ClassroomStudent } from './ClassroomStudent';
 import { DepositOrder } from './DepositOrder';
 import { LedgerEntry } from './LedgerEntry';
 import { Order } from './Order';
@@ -69,9 +71,30 @@ function setupAssociations(): void {
   Transaction.hasOne(DepositOrder, { foreignKey: 'transactionId', as: 'depositOrder', onDelete: 'SET NULL' });
   DepositOrder.belongsTo(Transaction, { foreignKey: 'transactionId', as: 'transaction' });
 
-  // Classrooms & Attendance
+  // Classrooms, Roster, Sessions & Attendance
   User.hasMany(Classroom, { foreignKey: 'teacherId', as: 'classrooms', onDelete: 'RESTRICT' });
   Classroom.belongsTo(User, { foreignKey: 'teacherId', as: 'teacher' });
+
+  Classroom.hasMany(ClassroomStudent, {
+    foreignKey: 'classroomId',
+    as: 'roster',
+    onDelete: 'CASCADE',
+  });
+  ClassroomStudent.belongsTo(Classroom, { foreignKey: 'classroomId', as: 'classroom' });
+
+  Classroom.hasMany(AttendanceSession, {
+    foreignKey: 'classroomId',
+    as: 'sessions',
+    onDelete: 'CASCADE',
+  });
+  AttendanceSession.belongsTo(Classroom, { foreignKey: 'classroomId', as: 'classroom' });
+
+  AttendanceSession.hasMany(ClassroomAttendance, {
+    foreignKey: 'sessionId',
+    as: 'attendances',
+    onDelete: 'CASCADE',
+  });
+  ClassroomAttendance.belongsTo(AttendanceSession, { foreignKey: 'sessionId', as: 'session' });
 
   Classroom.hasMany(ClassroomAttendance, {
     foreignKey: 'classroomId',
@@ -98,5 +121,7 @@ export {
   AuditLog,
   ApduLog,
   Classroom,
+  ClassroomStudent,
+  AttendanceSession,
   ClassroomAttendance,
 };

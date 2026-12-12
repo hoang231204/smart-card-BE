@@ -16,6 +16,7 @@ export class ClassroomAttendance extends Model<
 > {
   declare id: CreationOptional<number>;
   declare classroomId: number;
+  declare sessionId: CreationOptional<number | null>;
   declare studentCode: string;
   declare fullName: string;
   declare className: CreationOptional<string | null>;
@@ -46,6 +47,11 @@ ClassroomAttendance.init(
       type: DataTypes.BIGINT.UNSIGNED,
       allowNull: false,
       field: 'classroom_id',
+    },
+    sessionId: {
+      type: DataTypes.BIGINT.UNSIGNED,
+      allowNull: true,
+      field: 'session_id',
     },
     studentCode: {
       type: DataTypes.STRING(32),

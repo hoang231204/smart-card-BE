@@ -7,16 +7,19 @@ import {
 } from 'sequelize';
 import { sequelize } from '../../../config/database';
 
+export type ClassroomStatus = 'ACTIVE' | 'LOCKED';
+
 export class Classroom extends Model<
   InferAttributes<Classroom>,
   InferCreationAttributes<Classroom>
 > {
   declare id: CreationOptional<number>;
   declare name: string;
-  declare room: string;
-  declare classDate: string;
-  declare startTime: string;
-  declare endTime: string;
+  declare status: CreationOptional<ClassroomStatus>;
+  declare room: CreationOptional<string | null>;
+  declare classDate: CreationOptional<string | null>;
+  declare startTime: CreationOptional<string | null>;
+  declare endTime: CreationOptional<string | null>;
   declare lateGraceMinutes: CreationOptional<number>;
   declare teacherId: number;
   declare createdAt: CreationOptional<Date>;
@@ -34,23 +37,28 @@ Classroom.init(
       type: DataTypes.STRING(255),
       allowNull: false,
     },
+    status: {
+      type: DataTypes.ENUM('ACTIVE', 'LOCKED'),
+      allowNull: false,
+      defaultValue: 'ACTIVE',
+    },
     room: {
       type: DataTypes.STRING(128),
-      allowNull: false,
+      allowNull: true,
     },
     classDate: {
       type: DataTypes.DATEONLY,
-      allowNull: false,
+      allowNull: true,
       field: 'class_date',
     },
     startTime: {
       type: DataTypes.STRING(8),
-      allowNull: false,
+      allowNull: true,
       field: 'start_time',
     },
     endTime: {
       type: DataTypes.STRING(8),
-      allowNull: false,
+      allowNull: true,
       field: 'end_time',
     },
     lateGraceMinutes: {
