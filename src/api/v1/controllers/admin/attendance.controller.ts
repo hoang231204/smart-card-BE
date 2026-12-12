@@ -48,17 +48,32 @@ export async function handleListClassrooms(req: Request, res: Response): Promise
 }
 
 export async function handleCreateClassroom(req: Request, res: Response): Promise<void> {
-  const { name, students } = (req.body ?? {}) as {
+  const { name, teacherId, roomId, room, students } = (req.body ?? {}) as {
     name?: string;
+    teacherId?: number | string | null;
+    roomId?: number | string | null;
+    room?: string | null;
     students?: AttendanceStudentInput[];
   };
   if (!name || !name.trim()) {
     throw new AppError('Tên lớp học (name) là bắt buộc.', 400, 'INVALID_REQUEST');
   }
 
+  const parsedTeacherId =
+    req.user!.role === 'ADMIN' && teacherId !== undefined && teacherId !== null && String(teacherId).trim() !== ''
+      ? parsePositiveId(String(teacherId), 'teacherId')
+      : req.user!.userId;
+
+  const parsedRoomId =
+    roomId !== undefined && roomId !== null && String(roomId).trim() !== ''
+      ? parsePositiveId(String(roomId), 'roomId')
+      : null;
+
   const created = await createClassroom({
-    teacherId: req.user!.userId,
+    teacherId: parsedTeacherId,
     name,
+    roomId: parsedRoomId,
+    room: room ?? null,
     students: Array.isArray(students) ? students : [],
   });
   res.status(201).json({ success: true, data: created });
@@ -92,15 +107,34 @@ export async function handleImportClassroomStudents(req: Request, res: Response)
 
 export async function handleUpdateClassroom(req: Request, res: Response): Promise<void> {
   const classroomId = parsePositiveId(String(req.params.id), 'classroom id');
-  const { name } = (req.body ?? {}) as { name?: string };
+  const { name, teacherId, roomId, room } = (req.body ?? {}) as {
+    name?: string;
+    teacherId?: number | string | null;
+    roomId?: number | string | null;
+    room?: string | null;
+  };
   if (!name || !name.trim()) {
     throw new AppError('Tên lớp học (name) là bắt buộc.', 400, 'INVALID_REQUEST');
   }
+  const parsedTeacherId =
+    teacherId !== undefined && teacherId !== null && String(teacherId).trim() !== ''
+      ? parsePositiveId(String(teacherId), 'teacherId')
+      : undefined;
+  const parsedRoomId =
+    roomId === null || roomId === ''
+      ? null
+      : roomId !== undefined
+        ? parsePositiveId(String(roomId), 'roomId')
+        : undefined;
+
   const updated = await updateClassroom({
     classroomId,
     requesterUserId: req.user!.userId,
     requesterRole: req.user!.role,
     name,
+    teacherId: parsedTeacherId,
+    roomId: parsedRoomId,
+    room,
   });
   res.status(200).json({ success: true, data: updated });
 }

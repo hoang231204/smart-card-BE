@@ -11,7 +11,9 @@ import { LedgerEntry } from './LedgerEntry';
 import { Order } from './Order';
 import { PaymentChallenge } from './PaymentChallenge';
 import { Role } from './Role';
+import { Room } from './Room';
 import { Student } from './Student';
+import { Teacher } from './Teacher';
 import { Transaction } from './Transaction';
 import { User } from './User';
 import { Wallet } from './Wallet';
@@ -72,6 +74,12 @@ function setupAssociations(): void {
   DepositOrder.belongsTo(Transaction, { foreignKey: 'transactionId', as: 'transaction' });
 
   // Classrooms, Roster, Sessions & Attendance
+  User.hasOne(Teacher, { foreignKey: 'userId', as: 'teacherProfile', onDelete: 'CASCADE' });
+  Teacher.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
+  Room.hasMany(Classroom, { foreignKey: 'roomId', as: 'classrooms', onDelete: 'SET NULL' });
+  Classroom.belongsTo(Room, { foreignKey: 'roomId', as: 'roomInfo' });
+
   User.hasMany(Classroom, { foreignKey: 'teacherId', as: 'classrooms', onDelete: 'RESTRICT' });
   Classroom.belongsTo(User, { foreignKey: 'teacherId', as: 'teacher' });
 
@@ -124,4 +132,6 @@ export {
   ClassroomStudent,
   AttendanceSession,
   ClassroomAttendance,
+  Teacher,
+  Room,
 };

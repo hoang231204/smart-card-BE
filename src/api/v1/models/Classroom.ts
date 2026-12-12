@@ -16,6 +16,7 @@ export class Classroom extends Model<
   declare id: CreationOptional<number>;
   declare name: string;
   declare status: CreationOptional<ClassroomStatus>;
+  declare roomId: CreationOptional<number | null>;
   declare room: CreationOptional<string | null>;
   declare classDate: CreationOptional<string | null>;
   declare startTime: CreationOptional<string | null>;
@@ -41,6 +42,11 @@ Classroom.init(
       type: DataTypes.ENUM('ACTIVE', 'LOCKED'),
       allowNull: false,
       defaultValue: 'ACTIVE',
+    },
+    roomId: {
+      type: DataTypes.BIGINT.UNSIGNED,
+      allowNull: true,
+      field: 'room_id',
     },
     room: {
       type: DataTypes.STRING(128),

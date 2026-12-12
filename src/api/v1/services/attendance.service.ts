@@ -6,7 +6,9 @@ import {
   Classroom,
   ClassroomAttendance,
   ClassroomStudent,
+  Room,
   sequelize,
+  Teacher,
   User,
 } from '../models';
 import type {
@@ -241,7 +243,7 @@ export async function listClassrooms(params: {
   const classIds = classrooms.map((c) => Number(c.id));
   const teacherIds = Array.from(new Set(classrooms.map((c) => Number(c.teacherId))));
 
-  const [rosterRows, sessionRows, teachers] = await Promise.all([
+  const [rosterRows, sessionRows, teachers, teacherProfiles] = await Promise.all([
     ClassroomStudent.findAll({
       where: { classroomId: { [Op.in]: classIds } },
       attributes: ['classroomId'],
@@ -254,9 +256,16 @@ export async function listClassrooms(params: {
       where: { id: { [Op.in]: teacherIds } },
       attributes: ['id', 'username'],
     }),
+    Teacher.findAll({
+      where: { userId: { [Op.in]: teacherIds } },
+      attributes: ['userId', 'teacherCode', 'fullName'],
+    }),
   ]);
 
   const teacherNameById = new Map(teachers.map((t) => [Number(t.id), t.username]));
+  const teacherFullNameById = new Map(
+    teacherProfiles.map((p) => [Number(p.userId), `${p.fullName} (${p.teacherCode})`])
+  );
   const studentCountByClass = new Map<number, number>();
   for (const r of rosterRows) {
     const cid = Number(r.classroomId);
@@ -270,12 +279,16 @@ export async function listClassrooms(params: {
 
   return classrooms.map((c) => {
     const cid = Number(c.id);
+    const tid = Number(c.teacherId);
+    const uname = teacherNameById.get(tid) ?? `user_${c.teacherId}`;
     return {
       id: cid,
       name: c.name,
       status: (c.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
-      teacherId: Number(c.teacherId),
-      teacherUsername: teacherNameById.get(Number(c.teacherId)) ?? `user_${c.teacherId}`,
+      roomId: c.roomId !== null && c.roomId !== undefined ? Number(c.roomId) : null,
+      room: c.room ? String(c.room) : null,
+      teacherId: tid,
+      teacherUsername: teacherFullNameById.get(tid) ?? uname,
       studentCount: studentCountByClass.get(cid) ?? 0,
       sessionCount: sessionCountByClass.get(cid) ?? 0,
       createdAt: c.createdAt as Date,
@@ -287,11 +300,29 @@ export async function listClassrooms(params: {
 export async function createClassroom(params: {
   teacherId: number;
   name: string;
+  roomId?: number | null;
+  room?: string | null;
   students?: AttendanceStudentInput[];
 }) {
   const name = params.name.trim();
   if (!name) {
     throw new AppError('Tên lớp học là bắt buộc.', 400, 'INVALID_REQUEST');
+  }
+
+  const assignedTeacher = await User.findByPk(params.teacherId);
+  if (!assignedTeacher) {
+    throw new AppError('Giáo viên được chọn không tồn tại.', 404, 'TEACHER_NOT_FOUND');
+  }
+
+  let resolvedRoomId: number | null = null;
+  let resolvedRoomLabel: string | null = params.room?.trim() ? params.room.trim().slice(0, 128) : null;
+  if (params.roomId !== undefined && params.roomId !== null) {
+    const roomRecord = await Room.findByPk(params.roomId);
+    if (!roomRecord) {
+      throw new AppError('Phòng học được chọn không tồn tại.', 404, 'ROOM_NOT_FOUND');
+    }
+    resolvedRoomId = Number(roomRecord.id);
+    resolvedRoomLabel = roomRecord.code;
   }
 
   const cleanStudents = sanitizeStudentInputs(params.students);
@@ -303,12 +334,13 @@ export async function createClassroom(params: {
     const classroom = await Classroom.create(
       {
         name: name.slice(0, 255),
-        room: null,
+        roomId: resolvedRoomId,
+        room: resolvedRoomLabel,
         classDate: null,
         startTime: null,
         endTime: null,
         lateGraceMinutes: 10,
-        teacherId: params.teacherId,
+        teacherId: Number(assignedTeacher.id),
       },
       { transaction: t }
     );
@@ -351,7 +383,7 @@ export async function getClassroomDetail(params: {
   }
   assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
 
-  const [rosterRows, sessionRows, teacher] = await Promise.all([
+  const [rosterRows, sessionRows, teacher, teacherProfile] = await Promise.all([
     ClassroomStudent.findAll({
       where: { classroomId: Number(classroom.id) },
       order: [['studentCode', 'ASC']],
@@ -364,6 +396,10 @@ export async function getClassroomDetail(params: {
       ],
     }),
     User.findByPk(classroom.teacherId, { attributes: ['id', 'username'] }),
+    Teacher.findOne({
+      where: { userId: classroom.teacherId },
+      attributes: ['teacherCode', 'fullName'],
+    }),
   ]);
 
   const sessionIds = sessionRows.map((s) => Number(s.id));
@@ -403,8 +439,12 @@ export async function getClassroomDetail(params: {
     id: Number(classroom.id),
     name: classroom.name,
     status: (classroom.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
+    roomId: classroom.roomId !== null && classroom.roomId !== undefined ? Number(classroom.roomId) : null,
+    room: classroom.room ? String(classroom.room) : null,
     teacherId: Number(classroom.teacherId),
-    teacherUsername: teacher?.username ?? `user_${classroom.teacherId}`,
+    teacherUsername: teacherProfile
+      ? `${teacherProfile.fullName} (${teacherProfile.teacherCode})`
+      : (teacher?.username ?? `user_${classroom.teacherId}`),
     studentCount: rosterRows.length,
     sessionCount: sessions.length,
     students: rosterRows.map(serializeRosterRow),
@@ -478,6 +518,9 @@ export async function updateClassroom(params: {
   requesterUserId: number;
   requesterRole: string;
   name: string;
+  teacherId?: number;
+  roomId?: number | null;
+  room?: string | null;
 }) {
   const classroom = await Classroom.findByPk(params.classroomId);
   if (!classroom) {
@@ -490,7 +533,40 @@ export async function updateClassroom(params: {
     throw new AppError('Tên lớp học là bắt buộc.', 400, 'INVALID_REQUEST');
   }
 
-  await classroom.update({ name: trimmedName.slice(0, 255) });
+  const updatePayload: {
+    name: string;
+    teacherId?: number;
+    roomId?: number | null;
+    room?: string | null;
+  } = {
+    name: trimmedName.slice(0, 255),
+  };
+
+  if (params.teacherId !== undefined && params.requesterRole === 'ADMIN') {
+    const nextTeacher = await User.findByPk(params.teacherId);
+    if (!nextTeacher) {
+      throw new AppError('Giáo viên được chọn không tồn tại.', 404, 'TEACHER_NOT_FOUND');
+    }
+    updatePayload.teacherId = Number(nextTeacher.id);
+  }
+
+  if (params.roomId !== undefined) {
+    if (params.roomId === null) {
+      updatePayload.roomId = null;
+      updatePayload.room = null;
+    } else {
+      const roomRecord = await Room.findByPk(params.roomId);
+      if (!roomRecord) {
+        throw new AppError('Phòng học được chọn không tồn tại.', 404, 'ROOM_NOT_FOUND');
+      }
+      updatePayload.roomId = Number(roomRecord.id);
+      updatePayload.room = roomRecord.code;
+    }
+  } else if (params.room !== undefined) {
+    updatePayload.room = params.room?.trim() ? params.room.trim().slice(0, 128) : null;
+  }
+
+  await classroom.update(updatePayload);
   return getClassroomDetail({
     classroomId: Number(classroom.id),
     requesterUserId: params.requesterUserId,
