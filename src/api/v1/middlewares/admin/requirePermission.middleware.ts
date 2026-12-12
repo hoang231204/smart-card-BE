@@ -16,6 +16,14 @@ export const ADMIN_PERMISSIONS = [
   'student_create',
   'student_edit',
   'student_delete',
+  'teacher_view',
+  'teacher_create',
+  'teacher_edit',
+  'teacher_delete',
+  'room_view',
+  'room_create',
+  'room_edit',
+  'room_delete',
   'card_view',
   'card_create',
   'card_edit',
@@ -69,7 +77,7 @@ export async function resolveUserRoleRecord(user: User): Promise<Role | null> {
   return findRoleByName(user.role);
 }
 
-export function requirePermission(permission: AdminPermission | string) {
+export function requireAnyPermission(...requiredPermissions: (AdminPermission | string)[]) {
   return async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
     try {
       if (!req.user) {
@@ -89,14 +97,14 @@ export function requirePermission(permission: AdminPermission | string) {
           ? assignedRole.permissions
           : [];
 
-        if (permissions.includes(permission)) {
+        if (requiredPermissions.some((perm) => permissions.includes(perm))) {
           next();
           return;
         }
 
         next(
           new AppError(
-            `Access denied. Required permission: ${permission}`,
+            `Access denied. Required permission: ${requiredPermissions.join(' or ')}`,
             403,
             'FORBIDDEN'
           )
@@ -112,7 +120,7 @@ export function requirePermission(permission: AdminPermission | string) {
 
       next(
         new AppError(
-          `Access denied. Required permission: ${permission}`,
+          `Access denied. Required permission: ${requiredPermissions.join(' or ')}`,
           403,
           'FORBIDDEN'
         )
@@ -121,4 +129,8 @@ export function requirePermission(permission: AdminPermission | string) {
       next(err);
     }
   };
+}
+
+export function requirePermission(permission: AdminPermission | string) {
+  return requireAnyPermission(permission);
 }
