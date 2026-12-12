@@ -30,10 +30,13 @@ export async function handleCreateRoom(req: Request, res: Response): Promise<voi
     building?: string | null;
     capacity?: number;
   };
-  if (!code?.trim() || !name?.trim()) {
-    throw new AppError('Mã phòng và tên phòng là bắt buộc.', 400, 'INVALID_REQUEST');
+  if (!name?.trim()) {
+    throw new AppError('Tên phòng là bắt buộc.', 400, 'INVALID_REQUEST');
   }
-  const data = await createRoom({ code, name, building, capacity });
+  const resolvedCode =
+    code?.trim() ||
+    (building?.trim() ? `${name.trim()}-${building.trim()}` : name.trim());
+  const data = await createRoom({ code: resolvedCode, name, building, capacity });
   res.status(201).json({ success: true, data });
 }
 
