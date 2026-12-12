@@ -1202,12 +1202,12 @@ export async function listMyStudentAttendances(studentCode: string) {
       {
         model: Classroom,
         as: 'classroom',
-        attributes: ['id', 'name'],
+        attributes: ['id', 'name', 'status'],
       },
       {
         model: AttendanceSession,
         as: 'session',
-        attributes: ['id', 'title', 'room', 'sessionDate', 'startTime', 'endTime'],
+        attributes: ['id', 'title', 'status', 'room', 'sessionDate', 'startTime', 'endTime'],
       },
     ],
     order: [['createdAt', 'DESC']],
@@ -1222,6 +1222,8 @@ export async function listMyStudentAttendances(studentCode: string) {
         ? {
             id: Number(cls.id),
             name: cls.name,
+            classroomStatus: (cls.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
+            sessionStatus: (sess?.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
             room: sess?.room ?? '',
             date: sess?.sessionDate ?? '',
             startTime: sess?.startTime ?? '',
@@ -1230,5 +1232,35 @@ export async function listMyStudentAttendances(studentCode: string) {
           }
         : null,
     };
+  });
+}
+
+export async function tapMySessionAttendance(params: {
+  sessionId: number;
+  studentCode: string;
+  phase: 'CHECK_IN' | 'CHECK_OUT';
+}) {
+  const cleanCode = params.studentCode.trim().toUpperCase();
+  const activeCard = await Card.findOne({
+    where: { studentId: cleanCode, cardStatus: 'ACTIVE' },
+    order: [['createdAt', 'DESC']],
+  });
+
+  if (!activeCard) {
+    throw new AppError(
+      'Thẻ sinh viên chưa được kích hoạt hoặc đang bị khóa, không thể quẹt thẻ điểm danh.',
+      423,
+      'CARD_UNAVAILABLE'
+    );
+  }
+
+  return tapSessionAttendance({
+    sessionId: params.sessionId,
+    requesterUserId: 0,
+    requesterRole: 'ADMIN',
+    phase: params.phase,
+    studentCode: cleanCode,
+    cardId: activeCard.cardId,
+    cardNumber: activeCard.cardNumber ?? undefined,
   });
 }

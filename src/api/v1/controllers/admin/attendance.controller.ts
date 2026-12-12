@@ -12,6 +12,7 @@ import {
   importStudentsToClassroom,
   listClassrooms,
   listMyStudentAttendances,
+  tapMySessionAttendance,
   tapSessionAttendance,
   updateAttendanceSession,
   updateAttendanceSessionStatus,
@@ -290,4 +291,22 @@ export async function handleListMyStudentAttendances(req: Request, res: Response
   }
   const items = await listMyStudentAttendances(studentCode);
   res.status(200).json({ success: true, data: items });
+}
+
+export async function handleTapMyAttendance(req: Request, res: Response): Promise<void> {
+  const studentCode = req.user?.studentId;
+  if (!studentCode) {
+    throw new AppError('Student identity not found on token', 403, 'FORBIDDEN');
+  }
+  const sessionId = parsePositiveId(String(req.params.sessionId), 'session id');
+  const { phase } = (req.body ?? {}) as { phase?: 'CHECK_IN' | 'CHECK_OUT' };
+  if (phase !== 'CHECK_IN' && phase !== 'CHECK_OUT') {
+    throw new AppError('phase (CHECK_IN | CHECK_OUT) is required', 400, 'INVALID_REQUEST');
+  }
+  const data = await tapMySessionAttendance({
+    sessionId,
+    studentCode,
+    phase,
+  });
+  res.status(200).json({ success: true, data });
 }
