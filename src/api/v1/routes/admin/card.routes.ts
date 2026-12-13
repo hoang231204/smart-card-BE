@@ -10,6 +10,7 @@ import {
   handleReadCardOnChip,
   handleReissueCard,
   handleResetCard,
+  handleResetCardPin,
   handleRetryProvisionCard,
   handleScanCard,
   handleTerminateSession,
@@ -57,6 +58,7 @@ router.post('/:id/reset', requirePermission('card_edit'), validateResetCard, han
 // Card PIN & security (UC06/UC07)
 router.post('/:id/verify-pin', requirePermission('card_edit'), validateVerifyPin, handleVerifyPin);
 router.post('/:id/change-pin', requirePermission('card_edit'), validateChangePin, handleChangePin);
+router.post('/:id/reset-pin', requirePermission('card_edit'), handleResetCardPin);
 router.get('/:id/pin-status', requirePermission('card_view'), handleGetPinStatus);
 
 // On-card profile & photo sync (UC08)

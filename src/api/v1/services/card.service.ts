@@ -26,6 +26,7 @@ import {
   encodeGetPublicKey,
   encodeInitializeCard,
   encodeReadPhotoChunk,
+  encodeResetPin,
   encodeSelect,
   encodeSetProfileChunks,
   encodeTerminateCard,
@@ -891,6 +892,78 @@ export async function getCardPinStatus(cardId: string) {
   return {
     cardId: card.cardId,
     ...pinStatus,
+  };
+}
+
+/**
+ * Admin-authorized PIN reset (forgotten PIN):
+ * Sends RESET_PIN (0x23) APDU to chip to reset PIN to default (123456),
+ * unblocks retry counter & BLOCKED state, forces mustChangePin = true,
+ * and records a CRITICAL audit event.
+ */
+export async function adminResetCardPin(params: {
+  cardId: string;
+  newPin?: string;
+  reason?: string;
+  actorUserId?: number | null;
+  actorUsername?: string | null;
+  actorRole?: string | null;
+  ipAddr?: string | null;
+}) {
+  const card = await findCardOrThrow(params.cardId);
+  if (card.cardStatus === 'PENDING') {
+    throw new AppError('Thẻ chưa hoàn tất cấp phát, không thể đặt lại PIN.', 409, 'CARD_PENDING');
+  }
+  if (card.cardStatus === 'REVOKED') {
+    throw new AppError(
+      'Thẻ đã bị thu hồi vĩnh viễn, không thể đặt lại PIN. Vui lòng cấp lại thẻ mới.',
+      409,
+      'CARD_REVOKED'
+    );
+  }
+
+  const targetPin = (params.newPin?.trim() || DEFAULT_INITIAL_PIN);
+  const sessionId = await ensureAppletSelected(card);
+
+  const { sw } = await sendApduCommand({
+    sessionId,
+    cardId: card.cardId,
+    commandName: 'RESET_PIN',
+    commandHex: encodeResetPin(targetPin),
+    throwOnCardError: false,
+  });
+
+  if (!sw.ok) {
+    throw new AppError(sw.message, sw.httpStatus, sw.code, { statusWord: sw.statusWord });
+  }
+
+  await card.update({
+    cardStatus: 'ACTIVE',
+    pinBlocked: false,
+    pinAttemptsRemaining: 3,
+    mustChangePin: true,
+  });
+
+  void recordAuditEvent({
+    actorUserId: params.actorUserId ?? null,
+    actorUsername: params.actorUsername ?? null,
+    actorRole: params.actorRole ?? null,
+    ipAddr: params.ipAddr ?? null,
+    action: 'CARD_PIN_RESET',
+    severity: 'CRITICAL',
+    studentId: card.studentId,
+    cardId: card.cardId,
+    description: `Admin đặt lại mã PIN mặc định cho thẻ ${card.cardNumber} (lý do: ${params.reason || 'FORGOT_PIN'}). Bắt buộc đổi PIN lần đầu.`,
+  });
+
+  return {
+    cardId: card.cardId,
+    cardNumber: card.cardNumber,
+    cardStatus: 'ACTIVE',
+    pinBlocked: false,
+    pinAttemptsRemaining: 3,
+    mustChangePin: true,
+    defaultPin: targetPin,
   };
 }
 

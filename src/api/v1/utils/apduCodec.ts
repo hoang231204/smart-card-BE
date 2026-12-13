@@ -11,6 +11,7 @@ export type ApduCommandName =
   | 'VERIFY_PIN'
   | 'CHANGE_PIN'
   | 'GET_PIN_STATUS'
+  | 'RESET_PIN'
   | 'GENERATE_KEY_PAIR'
   | 'GET_PUBLIC_KEY'
   | 'GET_COUNTER'
@@ -30,6 +31,7 @@ const SENSITIVE_COMMANDS = new Set<ApduCommandName>([
   'INITIALIZE_CARD',
   'VERIFY_PIN',
   'CHANGE_PIN',
+  'RESET_PIN',
 ]);
 
 function toHexByte(value: number): string {
@@ -154,6 +156,13 @@ export function encodeChangePin(oldPin: string, newPin: string): string {
 /** 7. GET_PIN_STATUS: 80 22 00 00 04 */
 export function encodeGetPinStatus(): string {
   return buildApdu(0x80, 0x22, 0x00, 0x00, undefined, 0x04);
+}
+
+/** 7b. RESET_PIN (Admin): 80 23 00 00 Lc newPinLen(1B) newPin */
+export function encodeResetPin(newPin: string): string {
+  const pinBuf = validatePin(newPin, 'newPin');
+  const data = Buffer.concat([Buffer.from([pinBuf.length]), pinBuf]);
+  return buildApdu(0x80, 0x23, 0x00, 0x00, data);
 }
 
 /** 8. GENERATE_KEY_PAIR: 80 30 00 00 */

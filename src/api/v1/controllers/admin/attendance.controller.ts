@@ -167,14 +167,16 @@ export async function handleDeleteClassroom(req: Request, res: Response): Promis
 
 export async function handleCreateAttendanceSession(req: Request, res: Response): Promise<void> {
   const classroomId = parsePositiveId(String(req.params.id), 'classroom id');
-  const { title, room, date, startTime, endTime, lateGraceMinutes } = (req.body ?? {}) as {
-    title?: string;
-    room?: string;
-    date?: string;
-    startTime?: string;
-    endTime?: string;
-    lateGraceMinutes?: number;
-  };
+  const { title, room, date, startTime, endTime, lateGraceMinutes, enforceTimeWindow } =
+    (req.body ?? {}) as {
+      title?: string;
+      room?: string;
+      date?: string;
+      startTime?: string;
+      endTime?: string;
+      lateGraceMinutes?: number;
+      enforceTimeWindow?: boolean;
+    };
 
   if (!room || !date || !startTime || !endTime) {
     throw new AppError('room, date, startTime, and endTime are required', 400, 'INVALID_REQUEST');
@@ -190,6 +192,7 @@ export async function handleCreateAttendanceSession(req: Request, res: Response)
     startTime,
     endTime,
     lateGraceMinutes,
+    enforceTimeWindow,
   });
   res.status(201).json({ success: true, data: session });
 }
@@ -234,14 +237,16 @@ export async function handleTapSessionAttendance(req: Request, res: Response): P
 
 export async function handleUpdateAttendanceSession(req: Request, res: Response): Promise<void> {
   const sessionId = parsePositiveId(String(req.params.sessionId), 'session id');
-  const { title, room, date, startTime, endTime, lateGraceMinutes } = (req.body ?? {}) as {
-    title?: string;
-    room?: string;
-    date?: string;
-    startTime?: string;
-    endTime?: string;
-    lateGraceMinutes?: number;
-  };
+  const { title, room, date, startTime, endTime, lateGraceMinutes, enforceTimeWindow } =
+    (req.body ?? {}) as {
+      title?: string;
+      room?: string;
+      date?: string;
+      startTime?: string;
+      endTime?: string;
+      lateGraceMinutes?: number;
+      enforceTimeWindow?: boolean;
+    };
   const updated = await updateAttendanceSession({
     sessionId,
     requesterUserId: req.user!.userId,
@@ -252,6 +257,7 @@ export async function handleUpdateAttendanceSession(req: Request, res: Response)
     startTime,
     endTime,
     lateGraceMinutes,
+    enforceTimeWindow,
   });
   res.status(200).json({ success: true, data: updated });
 }

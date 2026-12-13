@@ -3,6 +3,7 @@ import { AppError } from '../../middlewares/errorHandler';
 import { ApduLog, PaymentChallenge, sequelize, Transaction } from '../../models';
 import { CardStatus } from '../../models/Card';
 import {
+  adminResetCardPin,
   findCardOrThrow,
   issueCard,
   reissueCard,
@@ -143,4 +144,28 @@ export async function handleReissueCard(req: Request, res: Response): Promise<vo
   });
 
   res.status(201).json({ success: true, data: result });
+}
+
+/**
+ * POST /api/v1/admin/cards/:id/reset-pin
+ * Admin resets a forgotten card PIN back to default (123456) and forces mustChangePin = true.
+ */
+export async function handleResetCardPin(req: Request, res: Response): Promise<void> {
+  const cardId = String(req.params.id);
+  const { newPin, reason } = (req.body ?? {}) as {
+    newPin?: string;
+    reason?: string;
+  };
+
+  const result = await adminResetCardPin({
+    cardId,
+    newPin: newPin || undefined,
+    reason: reason?.trim() || 'FORGOT_PIN',
+    actorUserId: req.user?.userId ?? null,
+    actorUsername: req.user?.username ?? null,
+    actorRole: req.user?.role ?? null,
+    ipAddr: extractClientIp(req),
+  });
+
+  res.status(200).json({ success: true, data: result });
 }

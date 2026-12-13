@@ -22,6 +22,7 @@ export class AttendanceSession extends Model<
   declare startTime: string;
   declare endTime: string;
   declare lateGraceMinutes: CreationOptional<number>;
+  declare enforceTimeWindow: CreationOptional<boolean>;
   declare createdBy: number;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
@@ -72,6 +73,12 @@ AttendanceSession.init(
       allowNull: false,
       defaultValue: 10,
       field: 'late_grace_minutes',
+    },
+    enforceTimeWindow: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: true,
+      field: 'enforce_time_window',
     },
     createdBy: {
       type: DataTypes.BIGINT.UNSIGNED,

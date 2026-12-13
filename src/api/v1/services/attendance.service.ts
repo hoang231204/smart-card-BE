@@ -79,8 +79,44 @@ export interface SerializedAttendanceSessionSummary {
   startTime: string;
   endTime: string;
   lateGraceMinutes: number;
+  enforceTimeWindow: boolean;
   stats: AttendanceStats;
   createdAt: Date;
+}
+
+function formatMinutesToHHmm(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, totalMinutes));
+  const hh = String(Math.floor(clamped / 60)).padStart(2, '0');
+  const mm = String(clamped % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function getVietnamNow(): { isoDate: string; minutesOfDay: number; hhmmss: string } {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  const y = get('year');
+  const m = get('month');
+  const d = get('day');
+  const hh = get('hour') === '24' ? '00' : get('hour');
+  const mm = get('minute');
+  const ss = get('second');
+
+  return {
+    isoDate: `${y}-${m}-${d}`,
+    minutesOfDay: Number(hh) * 60 + Number(mm),
+    hhmmss: `${hh}:${mm}:${ss}`,
+  };
 }
 
 function parseHHmmToMinutes(hhmm: string): number {
@@ -94,11 +130,7 @@ function parseHHmmToMinutes(hhmm: string): number {
 }
 
 function formatCurrentTimeHHmmss(): string {
-  const now = new Date();
-  const hh = String(now.getHours()).padStart(2, '0');
-  const mm = String(now.getMinutes()).padStart(2, '0');
-  const ss = String(now.getSeconds()).padStart(2, '0');
-  return `${hh}:${mm}:${ss}`;
+  return getVietnamNow().hhmmss;
 }
 
 function computeStats(rows: ClassroomAttendance[]): AttendanceStats {
@@ -430,6 +462,7 @@ export async function getClassroomDetail(params: {
       startTime: s.startTime,
       endTime: s.endTime,
       lateGraceMinutes: Number(s.lateGraceMinutes),
+      enforceTimeWindow: s.enforceTimeWindow !== false,
       stats: computeStats(rowsBySessionId.get(sid) ?? []),
       createdAt: s.createdAt as Date,
     };
@@ -634,6 +667,7 @@ export async function createAttendanceSession(params: {
   startTime: string;
   endTime: string;
   lateGraceMinutes?: number;
+  enforceTimeWindow?: boolean;
 }) {
   const classroom = await Classroom.findByPk(params.classroomId);
   if (!classroom) {
@@ -686,6 +720,7 @@ export async function createAttendanceSession(params: {
         startTime,
         endTime,
         lateGraceMinutes: grace,
+        enforceTimeWindow: params.enforceTimeWindow !== undefined ? Boolean(params.enforceTimeWindow) : true,
         createdBy: params.requesterUserId,
       },
       { transaction: t }
@@ -761,6 +796,7 @@ export async function getAttendanceSessionDetail(params: {
     startTime: session.startTime,
     endTime: session.endTime,
     lateGraceMinutes: Number(session.lateGraceMinutes),
+    enforceTimeWindow: session.enforceTimeWindow !== false,
     stats: computeStats(rows),
     students: rows.map(serializeAttendanceRow),
     createdAt: session.createdAt as Date,
@@ -777,6 +813,7 @@ export async function updateAttendanceSession(params: {
   startTime?: string;
   endTime?: string;
   lateGraceMinutes?: number;
+  enforceTimeWindow?: boolean;
 }) {
   const session = await AttendanceSession.findByPk(params.sessionId);
   if (!session) {
@@ -814,6 +851,9 @@ export async function updateAttendanceSession(params: {
     startTime: nextStart,
     endTime: nextEnd,
     lateGraceMinutes: nextGrace,
+    ...(params.enforceTimeWindow !== undefined
+      ? { enforceTimeWindow: Boolean(params.enforceTimeWindow) }
+      : {}),
   });
 
   return getAttendanceSessionDetail({
@@ -903,6 +943,42 @@ export async function tapSessionAttendance(params: {
 
   if (params.phase !== 'CHECK_IN' && params.phase !== 'CHECK_OUT') {
     throw new AppError('phase must be CHECK_IN or CHECK_OUT', 400, 'INVALID_REQUEST');
+  }
+
+  // Enforce attendance date & time window unless Demo Mode (enforceTimeWindow === false) or simulate === true
+  if (session.enforceTimeWindow !== false && !params.simulate) {
+    const vnNow = getVietnamNow();
+    if (vnNow.isoDate !== session.sessionDate) {
+      throw new AppError(
+        `Ca học diễn ra vào ngày ${session.sessionDate}. Hiện tại (${vnNow.isoDate}) ngoài ngày học, không thể điểm danh.`,
+        409,
+        'OUTSIDE_ATTENDANCE_WINDOW'
+      );
+    }
+
+    const startMin = parseHHmmToMinutes(session.startTime);
+    const endMin = parseHHmmToMinutes(session.endTime);
+    if (!Number.isNaN(startMin) && !Number.isNaN(endMin)) {
+      if (params.phase === 'CHECK_IN') {
+        const earliestCheckIn = Math.max(0, startMin - 15);
+        if (vnNow.minutesOfDay < earliestCheckIn || vnNow.minutesOfDay > endMin) {
+          throw new AppError(
+            `Chỉ được điểm danh đầu giờ từ ${formatMinutesToHHmm(earliestCheckIn)} đến ${session.endTime}.`,
+            409,
+            'OUTSIDE_ATTENDANCE_WINDOW'
+          );
+        }
+      } else {
+        const latestCheckOut = Math.min(23 * 60 + 59, endMin + 30);
+        if (vnNow.minutesOfDay < startMin || vnNow.minutesOfDay > latestCheckOut) {
+          throw new AppError(
+            `Chỉ được điểm danh cuối giờ từ ${session.startTime} đến ${formatMinutesToHHmm(latestCheckOut)}.`,
+            409,
+            'OUTSIDE_ATTENDANCE_WINDOW'
+          );
+        }
+      }
+    }
   }
 
   const lookupOr: Record<string, unknown>[] = [];
@@ -1207,7 +1283,7 @@ export async function listMyStudentAttendances(studentCode: string) {
       {
         model: AttendanceSession,
         as: 'session',
-        attributes: ['id', 'title', 'status', 'room', 'sessionDate', 'startTime', 'endTime'],
+        attributes: ['id', 'title', 'status', 'room', 'sessionDate', 'startTime', 'endTime', 'enforceTimeWindow'],
       },
     ],
     order: [['createdAt', 'DESC']],
@@ -1224,6 +1300,7 @@ export async function listMyStudentAttendances(studentCode: string) {
             name: cls.name,
             classroomStatus: (cls.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
             sessionStatus: (sess?.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
+            enforceTimeWindow: sess ? sess.enforceTimeWindow !== false : true,
             room: sess?.room ?? '',
             date: sess?.sessionDate ?? '',
             startTime: sess?.startTime ?? '',
