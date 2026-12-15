@@ -147,9 +147,12 @@ function computeStats(rows: ClassroomAttendance[]): AttendanceStats {
   const checkedOut = rows.filter((r) => r.checkOutStatus === 'CHECKED_OUT').length;
   const leftEarly = rows.filter((r) => r.checkOutStatus === 'LEFT_EARLY').length;
   const completed = rows.filter((r) => Boolean(r.completed)).length;
-  // Invariant: total = completed + incomplete + absent
+  // Invariant: total = excused + absent + completed + incomplete
   const incomplete = rows.filter(
-    (r) => !Boolean(r.completed) && r.checkInStatus !== 'ABSENT'
+    (r) =>
+      !Boolean(r.completed) &&
+      r.checkInStatus !== 'ABSENT' &&
+      r.checkInStatus !== 'EXCUSED'
   ).length;
   const present = onTime + late;
   const attendanceRate = total > 0 ? Math.round((present / total) * 100) : 0;
