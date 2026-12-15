@@ -30,10 +30,12 @@ export interface AttendanceStats {
   total: number;
   onTime: number;
   late: number;
+  excused: number;
   absent: number;
   checkedOut: number;
   leftEarly: number;
   completed: number;
+  incomplete: number;
   present: number;
   attendanceRate: number;
 }
@@ -78,7 +80,10 @@ export interface SerializedAttendanceSessionSummary {
   date: string;
   startTime: string;
   endTime: string;
+  checkInEarlyMinutes: number;
   lateGraceMinutes: number;
+  checkOutEarlyMinutes: number;
+  checkOutLateMinutes: number;
   enforceTimeWindow: boolean;
   stats: AttendanceStats;
   createdAt: Date;
@@ -137,10 +142,15 @@ function computeStats(rows: ClassroomAttendance[]): AttendanceStats {
   const total = rows.length;
   const onTime = rows.filter((r) => r.checkInStatus === 'ON_TIME').length;
   const late = rows.filter((r) => r.checkInStatus === 'LATE').length;
+  const excused = rows.filter((r) => r.checkInStatus === 'EXCUSED').length;
   const absent = rows.filter((r) => r.checkInStatus === 'ABSENT').length;
   const checkedOut = rows.filter((r) => r.checkOutStatus === 'CHECKED_OUT').length;
   const leftEarly = rows.filter((r) => r.checkOutStatus === 'LEFT_EARLY').length;
   const completed = rows.filter((r) => Boolean(r.completed)).length;
+  // Invariant: total = completed + incomplete + absent
+  const incomplete = rows.filter(
+    (r) => !Boolean(r.completed) && r.checkInStatus !== 'ABSENT'
+  ).length;
   const present = onTime + late;
   const attendanceRate = total > 0 ? Math.round((present / total) * 100) : 0;
 
@@ -148,13 +158,21 @@ function computeStats(rows: ClassroomAttendance[]): AttendanceStats {
     total,
     onTime,
     late,
+    excused,
     absent,
     checkedOut,
     leftEarly,
     completed,
+    incomplete,
     present,
     attendanceRate,
   };
+}
+
+function clampMinutes(value: unknown, fallback: number, max = 180): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || Number.isNaN(n)) return fallback;
+  return Math.max(0, Math.min(max, Math.round(n)));
 }
 
 function serializeRosterRow(row: ClassroomStudent): SerializedClassroomStudent {
@@ -319,6 +337,10 @@ export async function listClassrooms(params: {
       status: (c.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
       roomId: c.roomId !== null && c.roomId !== undefined ? Number(c.roomId) : null,
       room: c.room ? String(c.room) : null,
+      checkInEarlyMinutes: Number(c.checkInEarlyMinutes ?? 15),
+      lateGraceMinutes: Number(c.lateGraceMinutes ?? 15),
+      checkOutEarlyMinutes: Number(c.checkOutEarlyMinutes ?? 45),
+      checkOutLateMinutes: Number(c.checkOutLateMinutes ?? 15),
       teacherId: tid,
       teacherUsername: teacherFullNameById.get(tid) ?? uname,
       studentCount: studentCountByClass.get(cid) ?? 0,
@@ -334,6 +356,10 @@ export async function createClassroom(params: {
   name: string;
   roomId?: number | null;
   room?: string | null;
+  checkInEarlyMinutes?: number;
+  lateGraceMinutes?: number;
+  checkOutEarlyMinutes?: number;
+  checkOutLateMinutes?: number;
   students?: AttendanceStudentInput[];
 }) {
   const name = params.name.trim();
@@ -371,7 +397,10 @@ export async function createClassroom(params: {
         classDate: null,
         startTime: null,
         endTime: null,
-        lateGraceMinutes: 10,
+        checkInEarlyMinutes: clampMinutes(params.checkInEarlyMinutes, 15),
+        lateGraceMinutes: clampMinutes(params.lateGraceMinutes, 15),
+        checkOutEarlyMinutes: clampMinutes(params.checkOutEarlyMinutes, 45),
+        checkOutLateMinutes: clampMinutes(params.checkOutLateMinutes, 15),
         teacherId: Number(assignedTeacher.id),
       },
       { transaction: t }
@@ -461,7 +490,10 @@ export async function getClassroomDetail(params: {
       date: s.sessionDate,
       startTime: s.startTime,
       endTime: s.endTime,
-      lateGraceMinutes: Number(s.lateGraceMinutes),
+      checkInEarlyMinutes: Number(s.checkInEarlyMinutes ?? classroom.checkInEarlyMinutes ?? 15),
+      lateGraceMinutes: Number(s.lateGraceMinutes ?? classroom.lateGraceMinutes ?? 15),
+      checkOutEarlyMinutes: Number(s.checkOutEarlyMinutes ?? classroom.checkOutEarlyMinutes ?? 45),
+      checkOutLateMinutes: Number(s.checkOutLateMinutes ?? classroom.checkOutLateMinutes ?? 15),
       enforceTimeWindow: s.enforceTimeWindow !== false,
       stats: computeStats(rowsBySessionId.get(sid) ?? []),
       createdAt: s.createdAt as Date,
@@ -474,6 +506,10 @@ export async function getClassroomDetail(params: {
     status: (classroom.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
     roomId: classroom.roomId !== null && classroom.roomId !== undefined ? Number(classroom.roomId) : null,
     room: classroom.room ? String(classroom.room) : null,
+    checkInEarlyMinutes: Number(classroom.checkInEarlyMinutes ?? 15),
+    lateGraceMinutes: Number(classroom.lateGraceMinutes ?? 15),
+    checkOutEarlyMinutes: Number(classroom.checkOutEarlyMinutes ?? 45),
+    checkOutLateMinutes: Number(classroom.checkOutLateMinutes ?? 15),
     teacherId: Number(classroom.teacherId),
     teacherUsername: teacherProfile
       ? `${teacherProfile.fullName} (${teacherProfile.teacherCode})`
@@ -554,6 +590,10 @@ export async function updateClassroom(params: {
   teacherId?: number;
   roomId?: number | null;
   room?: string | null;
+  checkInEarlyMinutes?: number;
+  lateGraceMinutes?: number;
+  checkOutEarlyMinutes?: number;
+  checkOutLateMinutes?: number;
 }) {
   const classroom = await Classroom.findByPk(params.classroomId);
   if (!classroom) {
@@ -571,9 +611,26 @@ export async function updateClassroom(params: {
     teacherId?: number;
     roomId?: number | null;
     room?: string | null;
+    checkInEarlyMinutes?: number;
+    lateGraceMinutes?: number;
+    checkOutEarlyMinutes?: number;
+    checkOutLateMinutes?: number;
   } = {
     name: trimmedName.slice(0, 255),
   };
+
+  if (params.checkInEarlyMinutes !== undefined) {
+    updatePayload.checkInEarlyMinutes = clampMinutes(params.checkInEarlyMinutes, 15);
+  }
+  if (params.lateGraceMinutes !== undefined) {
+    updatePayload.lateGraceMinutes = clampMinutes(params.lateGraceMinutes, 15);
+  }
+  if (params.checkOutEarlyMinutes !== undefined) {
+    updatePayload.checkOutEarlyMinutes = clampMinutes(params.checkOutEarlyMinutes, 45);
+  }
+  if (params.checkOutLateMinutes !== undefined) {
+    updatePayload.checkOutLateMinutes = clampMinutes(params.checkOutLateMinutes, 15);
+  }
 
   if (params.teacherId !== undefined && params.requesterRole === 'ADMIN') {
     const nextTeacher = await User.findByPk(params.teacherId);
@@ -666,7 +723,10 @@ export async function createAttendanceSession(params: {
   date: string;
   startTime: string;
   endTime: string;
+  checkInEarlyMinutes?: number;
   lateGraceMinutes?: number;
+  checkOutEarlyMinutes?: number;
+  checkOutLateMinutes?: number;
   enforceTimeWindow?: boolean;
 }) {
   const classroom = await Classroom.findByPk(params.classroomId);
@@ -696,7 +756,22 @@ export async function createAttendanceSession(params: {
     );
   }
 
-  const grace = Math.max(0, Math.min(60, Number(params.lateGraceMinutes ?? 10) || 10));
+  const checkInEarly = clampMinutes(
+    params.checkInEarlyMinutes,
+    Number(classroom.checkInEarlyMinutes ?? 15)
+  );
+  const grace = clampMinutes(
+    params.lateGraceMinutes,
+    Number(classroom.lateGraceMinutes ?? 15)
+  );
+  const checkOutEarly = clampMinutes(
+    params.checkOutEarlyMinutes,
+    Number(classroom.checkOutEarlyMinutes ?? 45)
+  );
+  const checkOutLate = clampMinutes(
+    params.checkOutLateMinutes,
+    Number(classroom.checkOutLateMinutes ?? 15)
+  );
   const [roster, existingCount] = await Promise.all([
     ClassroomStudent.findAll({
       where: { classroomId: Number(classroom.id) },
@@ -719,7 +794,10 @@ export async function createAttendanceSession(params: {
         sessionDate,
         startTime,
         endTime,
+        checkInEarlyMinutes: checkInEarly,
         lateGraceMinutes: grace,
+        checkOutEarlyMinutes: checkOutEarly,
+        checkOutLateMinutes: checkOutLate,
         enforceTimeWindow: params.enforceTimeWindow !== undefined ? Boolean(params.enforceTimeWindow) : true,
         createdBy: params.requesterUserId,
       },
@@ -795,7 +873,10 @@ export async function getAttendanceSessionDetail(params: {
     date: session.sessionDate,
     startTime: session.startTime,
     endTime: session.endTime,
-    lateGraceMinutes: Number(session.lateGraceMinutes),
+    checkInEarlyMinutes: Number(session.checkInEarlyMinutes ?? classroom.checkInEarlyMinutes ?? 15),
+    lateGraceMinutes: Number(session.lateGraceMinutes ?? classroom.lateGraceMinutes ?? 15),
+    checkOutEarlyMinutes: Number(session.checkOutEarlyMinutes ?? classroom.checkOutEarlyMinutes ?? 45),
+    checkOutLateMinutes: Number(session.checkOutLateMinutes ?? classroom.checkOutLateMinutes ?? 15),
     enforceTimeWindow: session.enforceTimeWindow !== false,
     stats: computeStats(rows),
     students: rows.map(serializeAttendanceRow),
@@ -812,7 +893,10 @@ export async function updateAttendanceSession(params: {
   date?: string;
   startTime?: string;
   endTime?: string;
+  checkInEarlyMinutes?: number;
   lateGraceMinutes?: number;
+  checkOutEarlyMinutes?: number;
+  checkOutLateMinutes?: number;
   enforceTimeWindow?: boolean;
 }) {
   const session = await AttendanceSession.findByPk(params.sessionId);
@@ -830,10 +914,22 @@ export async function updateAttendanceSession(params: {
   const nextDate = params.date !== undefined ? params.date.trim() : session.sessionDate;
   const nextStart = params.startTime !== undefined ? params.startTime.trim() : session.startTime;
   const nextEnd = params.endTime !== undefined ? params.endTime.trim() : session.endTime;
+  const nextCheckInEarly =
+    params.checkInEarlyMinutes !== undefined
+      ? clampMinutes(params.checkInEarlyMinutes, 15)
+      : Number(session.checkInEarlyMinutes ?? 15);
   const nextGrace =
     params.lateGraceMinutes !== undefined
-      ? Math.max(0, Math.min(60, Number(params.lateGraceMinutes) || 0))
-      : Number(session.lateGraceMinutes);
+      ? clampMinutes(params.lateGraceMinutes, 15)
+      : Number(session.lateGraceMinutes ?? 15);
+  const nextCheckOutEarly =
+    params.checkOutEarlyMinutes !== undefined
+      ? clampMinutes(params.checkOutEarlyMinutes, 45)
+      : Number(session.checkOutEarlyMinutes ?? 45);
+  const nextCheckOutLate =
+    params.checkOutLateMinutes !== undefined
+      ? clampMinutes(params.checkOutLateMinutes, 15)
+      : Number(session.checkOutLateMinutes ?? 15);
 
   if (!nextTitle || !nextRoom || !nextDate) {
     throw new AppError('Tên ca học, phòng học và ngày học không được để trống.', 400, 'INVALID_REQUEST');
@@ -850,7 +946,10 @@ export async function updateAttendanceSession(params: {
     sessionDate: nextDate,
     startTime: nextStart,
     endTime: nextEnd,
+    checkInEarlyMinutes: nextCheckInEarly,
     lateGraceMinutes: nextGrace,
+    checkOutEarlyMinutes: nextCheckOutEarly,
+    checkOutLateMinutes: nextCheckOutLate,
     ...(params.enforceTimeWindow !== undefined
       ? { enforceTimeWindow: Boolean(params.enforceTimeWindow) }
       : {}),
@@ -945,6 +1044,14 @@ export async function tapSessionAttendance(params: {
     throw new AppError('phase must be CHECK_IN or CHECK_OUT', 400, 'INVALID_REQUEST');
   }
 
+  const checkInEarly = Number(session.checkInEarlyMinutes ?? classroom.checkInEarlyMinutes ?? 15);
+  const lateGrace = Number(session.lateGraceMinutes ?? classroom.lateGraceMinutes ?? 15);
+  const checkOutEarly = Number(session.checkOutEarlyMinutes ?? classroom.checkOutEarlyMinutes ?? 45);
+  const checkOutLate = Number(session.checkOutLateMinutes ?? classroom.checkOutLateMinutes ?? 15);
+
+  const startMinCheck = parseHHmmToMinutes(session.startTime);
+  const endMinCheck = parseHHmmToMinutes(session.endTime);
+
   // Enforce attendance date & time window unless Demo Mode (enforceTimeWindow === false) or simulate === true
   if (session.enforceTimeWindow !== false && !params.simulate) {
     const vnNow = getVietnamNow();
@@ -956,26 +1063,33 @@ export async function tapSessionAttendance(params: {
       );
     }
 
-    const startMin = parseHHmmToMinutes(session.startTime);
-    const endMin = parseHHmmToMinutes(session.endTime);
-    if (!Number.isNaN(startMin) && !Number.isNaN(endMin)) {
+    if (!Number.isNaN(startMinCheck) && !Number.isNaN(endMinCheck)) {
+      const earliestCheckIn = Math.max(0, startMinCheck - checkInEarly);
+      const checkOutWindowStart = Math.max(startMinCheck, endMinCheck - checkOutEarly);
+      const checkOutWindowEnd = Math.min(23 * 60 + 59, endMinCheck + checkOutLate);
+
       if (params.phase === 'CHECK_IN') {
-        const earliestCheckIn = Math.max(0, startMin - 15);
-        if (vnNow.minutesOfDay < earliestCheckIn || vnNow.minutesOfDay > endMin) {
+        if (vnNow.minutesOfDay < earliestCheckIn) {
           throw new AppError(
-            `Chỉ được điểm danh đầu giờ từ ${formatMinutesToHHmm(earliestCheckIn)} đến ${session.endTime}.`,
+            `Chưa đến giờ điểm danh đầu giờ (mở từ ${formatMinutesToHHmm(earliestCheckIn)}).`,
             409,
             'OUTSIDE_ATTENDANCE_WINDOW'
           );
         }
+        // If student hasn't checked in yet and current time is already in or past the check-out window
+        if (vnNow.minutesOfDay >= checkOutWindowStart) {
+          throw new AppError('Buổi học đã kết thúc', 409, 'SESSION_ENDED');
+        }
       } else {
-        const latestCheckOut = Math.min(23 * 60 + 59, endMin + 30);
-        if (vnNow.minutesOfDay < startMin || vnNow.minutesOfDay > latestCheckOut) {
+        if (vnNow.minutesOfDay < checkOutWindowStart) {
           throw new AppError(
-            `Chỉ được điểm danh cuối giờ từ ${session.startTime} đến ${formatMinutesToHHmm(latestCheckOut)}.`,
+            `Điểm danh cuối giờ chỉ mở từ ${formatMinutesToHHmm(checkOutWindowStart)} đến ${formatMinutesToHHmm(checkOutWindowEnd)}.`,
             409,
             'OUTSIDE_ATTENDANCE_WINDOW'
           );
+        }
+        if (vnNow.minutesOfDay > checkOutWindowEnd) {
+          throw new AppError('Buổi học đã kết thúc', 409, 'SESSION_ENDED');
         }
       }
     }
@@ -1003,6 +1117,14 @@ export async function tapSessionAttendance(params: {
   });
   if (!attendanceRow) {
     throw new AppError('Sinh viên không có trong buổi điểm danh này.', 404, 'STUDENT_NOT_IN_SESSION');
+  }
+
+  if (attendanceRow.checkInStatus === 'EXCUSED') {
+    throw new AppError(
+      'Sinh viên đã được đánh dấu nghỉ phép cho ca học này.',
+      409,
+      'STUDENT_EXCUSED'
+    );
   }
 
   if (params.phase === 'CHECK_OUT' && attendanceRow.checkInStatus === 'ABSENT') {
@@ -1075,20 +1197,36 @@ export async function tapSessionAttendance(params: {
   let nextCheckOutCounter = attendanceRow.checkOutCounter;
   let nextCheckOutSig = attendanceRow.checkOutSignatureHex;
 
+  const isDemoTap = session.enforceTimeWindow === false && !params.tapTime;
+  const checkOutWindowStart = Math.max(startMin, endMin - checkOutEarly);
+  const checkOutWindowEnd = Math.min(23 * 60 + 59, endMin + checkOutLate);
+
   if (params.phase === 'CHECK_IN') {
-    const diff = effectiveMin - startMin;
-    if (diff > Number(session.lateGraceMinutes)) {
-      nextCheckInStatus = 'LATE';
-      nextLateMinutes = diff;
-    } else {
+    if (isDemoTap) {
       nextCheckInStatus = 'ON_TIME';
       nextLateMinutes = 0;
+    } else {
+      const diff = effectiveMin - startMin;
+      if (diff > lateGrace) {
+        nextCheckInStatus = 'LATE';
+        nextLateMinutes = Math.max(1, diff);
+      } else {
+        nextCheckInStatus = 'ON_TIME';
+        nextLateMinutes = 0;
+      }
     }
     nextCheckInTime = effectiveTime;
     if (verifiedCounter !== null) nextCheckInCounter = verifiedCounter;
     if (verifiedSignatureHex !== null) nextCheckInSig = verifiedSignatureHex;
   } else {
-    nextCheckOutStatus = effectiveMin < endMin - 10 ? 'LEFT_EARLY' : 'CHECKED_OUT';
+    if (isDemoTap) {
+      nextCheckOutStatus = 'CHECKED_OUT';
+    } else {
+      nextCheckOutStatus =
+        effectiveMin >= checkOutWindowStart && effectiveMin <= checkOutWindowEnd
+          ? 'CHECKED_OUT'
+          : 'LEFT_EARLY';
+    }
     nextCheckOutTime = effectiveTime;
     if (verifiedCounter !== null) nextCheckOutCounter = verifiedCounter;
     if (verifiedSignatureHex !== null) nextCheckOutSig = verifiedSignatureHex;
@@ -1151,6 +1289,66 @@ export async function tapSessionAttendance(params: {
   return {
     record: serializeAttendanceRow(updatedRow),
     cardVerifiedByChip,
+    stats: computeStats(allRows),
+  };
+}
+
+export async function setStudentSessionExcused(params: {
+  sessionId: number;
+  studentCode: string;
+  excused: boolean;
+  requesterUserId: number;
+  requesterRole: string;
+}) {
+  const session = await AttendanceSession.findByPk(params.sessionId);
+  if (!session) {
+    throw new AppError(`Attendance session not found: ${params.sessionId}`, 404, 'SESSION_NOT_FOUND');
+  }
+  const classroom = await Classroom.findByPk(session.classroomId);
+  if (!classroom) {
+    throw new AppError(`Classroom not found: ${session.classroomId}`, 404, 'CLASSROOM_NOT_FOUND');
+  }
+  assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
+  if (classroom.status === 'LOCKED' || session.status === 'LOCKED') {
+    throw new AppError('Lớp học hoặc ca học đang bị khóa, không thể thay đổi trạng thái nghỉ phép.', 423, 'SESSION_LOCKED');
+  }
+
+  const row = await ClassroomAttendance.findOne({
+    where: {
+      sessionId: Number(session.id),
+      studentCode: params.studentCode.trim().toUpperCase(),
+    },
+  });
+  if (!row) {
+    throw new AppError('Sinh viên không có trong ca học này.', 404, 'STUDENT_NOT_IN_SESSION');
+  }
+
+  if (params.excused) {
+    await row.update({
+      checkInStatus: 'EXCUSED',
+      checkInTime: null,
+      lateMinutes: 0,
+      checkOutStatus: 'EXCUSED',
+      checkOutTime: null,
+      completed: false,
+    });
+  } else {
+    await row.update({
+      checkInStatus: 'ABSENT',
+      checkInTime: null,
+      lateMinutes: 0,
+      checkOutStatus: 'NOT_CHECKED_OUT',
+      checkOutTime: null,
+      completed: false,
+    });
+  }
+
+  const allRows = await ClassroomAttendance.findAll({
+    where: { sessionId: Number(session.id) },
+  });
+
+  return {
+    record: serializeAttendanceRow(row),
     stats: computeStats(allRows),
   };
 }
@@ -1283,7 +1481,20 @@ export async function listMyStudentAttendances(studentCode: string) {
       {
         model: AttendanceSession,
         as: 'session',
-        attributes: ['id', 'title', 'status', 'room', 'sessionDate', 'startTime', 'endTime', 'enforceTimeWindow'],
+        attributes: [
+          'id',
+          'title',
+          'status',
+          'room',
+          'sessionDate',
+          'startTime',
+          'endTime',
+          'checkInEarlyMinutes',
+          'lateGraceMinutes',
+          'checkOutEarlyMinutes',
+          'checkOutLateMinutes',
+          'enforceTimeWindow',
+        ],
       },
     ],
     order: [['createdAt', 'DESC']],
@@ -1300,6 +1511,10 @@ export async function listMyStudentAttendances(studentCode: string) {
             name: cls.name,
             classroomStatus: (cls.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
             sessionStatus: (sess?.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
+            checkInEarlyMinutes: Number(sess?.checkInEarlyMinutes ?? 15),
+            lateGraceMinutes: Number(sess?.lateGraceMinutes ?? 15),
+            checkOutEarlyMinutes: Number(sess?.checkOutEarlyMinutes ?? 45),
+            checkOutLateMinutes: Number(sess?.checkOutLateMinutes ?? 15),
             enforceTimeWindow: sess ? sess.enforceTimeWindow !== false : true,
             room: sess?.room ?? '',
             date: sess?.sessionDate ?? '',

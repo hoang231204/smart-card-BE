@@ -7,8 +7,8 @@ import {
 } from 'sequelize';
 import { sequelize } from '../../../config/database';
 
-export type AttendanceCheckInStatus = 'ON_TIME' | 'LATE' | 'ABSENT';
-export type AttendanceCheckOutStatus = 'CHECKED_OUT' | 'LEFT_EARLY' | 'NOT_CHECKED_OUT';
+export type AttendanceCheckInStatus = 'ON_TIME' | 'LATE' | 'ABSENT' | 'EXCUSED';
+export type AttendanceCheckOutStatus = 'CHECKED_OUT' | 'LEFT_EARLY' | 'NOT_CHECKED_OUT' | 'EXCUSED';
 
 export class ClassroomAttendance extends Model<
   InferAttributes<ClassroomAttendance>,
@@ -84,7 +84,7 @@ ClassroomAttendance.init(
       field: 'check_in_time',
     },
     checkInStatus: {
-      type: DataTypes.ENUM('ON_TIME', 'LATE', 'ABSENT'),
+      type: DataTypes.ENUM('ON_TIME', 'LATE', 'ABSENT', 'EXCUSED'),
       allowNull: false,
       defaultValue: 'ABSENT',
       field: 'check_in_status',
@@ -111,7 +111,7 @@ ClassroomAttendance.init(
       field: 'check_out_time',
     },
     checkOutStatus: {
-      type: DataTypes.ENUM('CHECKED_OUT', 'LEFT_EARLY', 'NOT_CHECKED_OUT'),
+      type: DataTypes.ENUM('CHECKED_OUT', 'LEFT_EARLY', 'NOT_CHECKED_OUT', 'EXCUSED'),
       allowNull: false,
       defaultValue: 'NOT_CHECKED_OUT',
       field: 'check_out_status',

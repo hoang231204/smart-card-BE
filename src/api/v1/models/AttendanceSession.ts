@@ -21,7 +21,10 @@ export class AttendanceSession extends Model<
   declare sessionDate: string;
   declare startTime: string;
   declare endTime: string;
+  declare checkInEarlyMinutes: CreationOptional<number>;
   declare lateGraceMinutes: CreationOptional<number>;
+  declare checkOutEarlyMinutes: CreationOptional<number>;
+  declare checkOutLateMinutes: CreationOptional<number>;
   declare enforceTimeWindow: CreationOptional<boolean>;
   declare createdBy: number;
   declare createdAt: CreationOptional<Date>;
@@ -68,11 +71,29 @@ AttendanceSession.init(
       allowNull: false,
       field: 'end_time',
     },
+    checkInEarlyMinutes: {
+      type: DataTypes.INTEGER.UNSIGNED,
+      allowNull: false,
+      defaultValue: 15,
+      field: 'check_in_early_minutes',
+    },
     lateGraceMinutes: {
       type: DataTypes.INTEGER.UNSIGNED,
       allowNull: false,
-      defaultValue: 10,
+      defaultValue: 15,
       field: 'late_grace_minutes',
+    },
+    checkOutEarlyMinutes: {
+      type: DataTypes.INTEGER.UNSIGNED,
+      allowNull: false,
+      defaultValue: 45,
+      field: 'check_out_early_minutes',
+    },
+    checkOutLateMinutes: {
+      type: DataTypes.INTEGER.UNSIGNED,
+      allowNull: false,
+      defaultValue: 15,
+      field: 'check_out_late_minutes',
     },
     enforceTimeWindow: {
       type: DataTypes.BOOLEAN,

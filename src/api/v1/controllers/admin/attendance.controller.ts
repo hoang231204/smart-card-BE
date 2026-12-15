@@ -12,6 +12,7 @@ import {
   importStudentsToClassroom,
   listClassrooms,
   listMyStudentAttendances,
+  setStudentSessionExcused,
   tapMySessionAttendance,
   tapSessionAttendance,
   updateAttendanceSession,
@@ -49,11 +50,25 @@ export async function handleListClassrooms(req: Request, res: Response): Promise
 }
 
 export async function handleCreateClassroom(req: Request, res: Response): Promise<void> {
-  const { name, teacherId, roomId, room, students } = (req.body ?? {}) as {
+  const {
+    name,
+    teacherId,
+    roomId,
+    room,
+    checkInEarlyMinutes,
+    lateGraceMinutes,
+    checkOutEarlyMinutes,
+    checkOutLateMinutes,
+    students,
+  } = (req.body ?? {}) as {
     name?: string;
     teacherId?: number | string | null;
     roomId?: number | string | null;
     room?: string | null;
+    checkInEarlyMinutes?: number;
+    lateGraceMinutes?: number;
+    checkOutEarlyMinutes?: number;
+    checkOutLateMinutes?: number;
     students?: AttendanceStudentInput[];
   };
   if (!name || !name.trim()) {
@@ -75,6 +90,10 @@ export async function handleCreateClassroom(req: Request, res: Response): Promis
     name,
     roomId: parsedRoomId,
     room: room ?? null,
+    checkInEarlyMinutes,
+    lateGraceMinutes,
+    checkOutEarlyMinutes,
+    checkOutLateMinutes,
     students: Array.isArray(students) ? students : [],
   });
   res.status(201).json({ success: true, data: created });
@@ -108,11 +127,24 @@ export async function handleImportClassroomStudents(req: Request, res: Response)
 
 export async function handleUpdateClassroom(req: Request, res: Response): Promise<void> {
   const classroomId = parsePositiveId(String(req.params.id), 'classroom id');
-  const { name, teacherId, roomId, room } = (req.body ?? {}) as {
+  const {
+    name,
+    teacherId,
+    roomId,
+    room,
+    checkInEarlyMinutes,
+    lateGraceMinutes,
+    checkOutEarlyMinutes,
+    checkOutLateMinutes,
+  } = (req.body ?? {}) as {
     name?: string;
     teacherId?: number | string | null;
     roomId?: number | string | null;
     room?: string | null;
+    checkInEarlyMinutes?: number;
+    lateGraceMinutes?: number;
+    checkOutEarlyMinutes?: number;
+    checkOutLateMinutes?: number;
   };
   if (!name || !name.trim()) {
     throw new AppError('Tên lớp học (name) là bắt buộc.', 400, 'INVALID_REQUEST');
@@ -136,6 +168,10 @@ export async function handleUpdateClassroom(req: Request, res: Response): Promis
     teacherId: parsedTeacherId,
     roomId: parsedRoomId,
     room,
+    checkInEarlyMinutes,
+    lateGraceMinutes,
+    checkOutEarlyMinutes,
+    checkOutLateMinutes,
   });
   res.status(200).json({ success: true, data: updated });
 }
@@ -167,16 +203,29 @@ export async function handleDeleteClassroom(req: Request, res: Response): Promis
 
 export async function handleCreateAttendanceSession(req: Request, res: Response): Promise<void> {
   const classroomId = parsePositiveId(String(req.params.id), 'classroom id');
-  const { title, room, date, startTime, endTime, lateGraceMinutes, enforceTimeWindow } =
-    (req.body ?? {}) as {
-      title?: string;
-      room?: string;
-      date?: string;
-      startTime?: string;
-      endTime?: string;
-      lateGraceMinutes?: number;
-      enforceTimeWindow?: boolean;
-    };
+  const {
+    title,
+    room,
+    date,
+    startTime,
+    endTime,
+    checkInEarlyMinutes,
+    lateGraceMinutes,
+    checkOutEarlyMinutes,
+    checkOutLateMinutes,
+    enforceTimeWindow,
+  } = (req.body ?? {}) as {
+    title?: string;
+    room?: string;
+    date?: string;
+    startTime?: string;
+    endTime?: string;
+    checkInEarlyMinutes?: number;
+    lateGraceMinutes?: number;
+    checkOutEarlyMinutes?: number;
+    checkOutLateMinutes?: number;
+    enforceTimeWindow?: boolean;
+  };
 
   if (!room || !date || !startTime || !endTime) {
     throw new AppError('room, date, startTime, and endTime are required', 400, 'INVALID_REQUEST');
@@ -191,7 +240,10 @@ export async function handleCreateAttendanceSession(req: Request, res: Response)
     date,
     startTime,
     endTime,
+    checkInEarlyMinutes,
     lateGraceMinutes,
+    checkOutEarlyMinutes,
+    checkOutLateMinutes,
     enforceTimeWindow,
   });
   res.status(201).json({ success: true, data: session });
@@ -237,16 +289,29 @@ export async function handleTapSessionAttendance(req: Request, res: Response): P
 
 export async function handleUpdateAttendanceSession(req: Request, res: Response): Promise<void> {
   const sessionId = parsePositiveId(String(req.params.sessionId), 'session id');
-  const { title, room, date, startTime, endTime, lateGraceMinutes, enforceTimeWindow } =
-    (req.body ?? {}) as {
-      title?: string;
-      room?: string;
-      date?: string;
-      startTime?: string;
-      endTime?: string;
-      lateGraceMinutes?: number;
-      enforceTimeWindow?: boolean;
-    };
+  const {
+    title,
+    room,
+    date,
+    startTime,
+    endTime,
+    checkInEarlyMinutes,
+    lateGraceMinutes,
+    checkOutEarlyMinutes,
+    checkOutLateMinutes,
+    enforceTimeWindow,
+  } = (req.body ?? {}) as {
+    title?: string;
+    room?: string;
+    date?: string;
+    startTime?: string;
+    endTime?: string;
+    checkInEarlyMinutes?: number;
+    lateGraceMinutes?: number;
+    checkOutEarlyMinutes?: number;
+    checkOutLateMinutes?: number;
+    enforceTimeWindow?: boolean;
+  };
   const updated = await updateAttendanceSession({
     sessionId,
     requesterUserId: req.user!.userId,
@@ -256,10 +321,30 @@ export async function handleUpdateAttendanceSession(req: Request, res: Response)
     date,
     startTime,
     endTime,
+    checkInEarlyMinutes,
     lateGraceMinutes,
+    checkOutEarlyMinutes,
+    checkOutLateMinutes,
     enforceTimeWindow,
   });
   res.status(200).json({ success: true, data: updated });
+}
+
+export async function handleSetStudentExcused(req: Request, res: Response): Promise<void> {
+  const sessionId = parsePositiveId(String(req.params.sessionId), 'session id');
+  const studentCode = String(req.params.studentCode ?? '').trim();
+  if (!studentCode) {
+    throw new AppError('studentCode is required', 400, 'INVALID_REQUEST');
+  }
+  const { excused } = (req.body ?? {}) as { excused?: boolean };
+  const result = await setStudentSessionExcused({
+    sessionId,
+    studentCode,
+    excused: excused !== false,
+    requesterUserId: req.user!.userId,
+    requesterRole: req.user!.role,
+  });
+  res.status(200).json({ success: true, data: result });
 }
 
 export async function handleUpdateAttendanceSessionStatus(

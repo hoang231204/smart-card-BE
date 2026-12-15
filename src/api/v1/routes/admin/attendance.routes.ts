@@ -9,6 +9,7 @@ import {
   handleGetClassroomDetail,
   handleImportClassroomStudents,
   handleListClassrooms,
+  handleSetStudentExcused,
   handleTapSessionAttendance,
   handleUpdateAttendanceSession,
   handleUpdateAttendanceSessionStatus,
@@ -40,6 +41,7 @@ router.get('/sessions/:sessionId', handleGetAttendanceSessionDetail);
 router.put('/sessions/:sessionId', handleUpdateAttendanceSession);
 router.patch('/sessions/:sessionId/status', handleUpdateAttendanceSessionStatus);
 router.post('/sessions/:sessionId/tap', handleTapSessionAttendance);
+router.patch('/sessions/:sessionId/students/:studentCode/excuse', handleSetStudentExcused);
 router.delete('/sessions/:sessionId', handleDeleteAttendanceSession);
 
 export default router;
