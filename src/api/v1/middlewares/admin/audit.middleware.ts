@@ -8,7 +8,19 @@ function resolveAdminAuditAction(method: string, path: string): { action: string
   const m = method.toUpperCase();
   const p = path.split('?')[0].replace(/\/+$/, '');
 
-  if (p === '/auth/login') return { action: 'ADMIN_LOGIN', label: 'Đăng nhập quản trị' };
+  if (p === '/auth/login' || p === '/login') return { action: 'ADMIN_LOGIN', label: 'Đăng nhập' };
+  if (p.startsWith('/teachers')) {
+    if (m === 'POST') return { action: 'ADMIN_TEACHER_CREATE', label: 'Thêm giảng viên' };
+    if (p.endsWith('/status')) return { action: 'ADMIN_TEACHER_STATUS', label: 'Khóa/mở khóa giảng viên' };
+    if (m === 'PUT' || m === 'PATCH') return { action: 'ADMIN_TEACHER_UPDATE', label: 'Cập nhật giảng viên' };
+    if (m === 'DELETE') return { action: 'ADMIN_TEACHER_DELETE', label: 'Xóa giảng viên' };
+  }
+  if (p.startsWith('/rooms')) {
+    if (m === 'POST') return { action: 'ADMIN_ROOM_CREATE', label: 'Tạo phòng học' };
+    if (p.endsWith('/status')) return { action: 'ADMIN_ROOM_STATUS', label: 'Khóa/mở khóa phòng học' };
+    if (m === 'PUT' || m === 'PATCH') return { action: 'ADMIN_ROOM_UPDATE', label: 'Cập nhật phòng học' };
+    if (m === 'DELETE') return { action: 'ADMIN_ROOM_DELETE', label: 'Xóa phòng học' };
+  }
   if (p.startsWith('/students')) {
     if (m === 'POST') return { action: 'ADMIN_STUDENT_CREATE', label: 'Tạo sinh viên' };
     if (p.endsWith('/status')) return { action: 'ADMIN_STUDENT_STATUS', label: 'Đổi trạng thái sinh viên' };
@@ -25,6 +37,7 @@ function resolveAdminAuditAction(method: string, path: string): { action: string
     if (p.endsWith('/session')) return { action: 'ADMIN_CARD_SESSION_CLOSE', label: 'Hủy session thẻ' };
     if (p.endsWith('/verify-pin')) return { action: 'ADMIN_CARD_VERIFY_PIN', label: 'Xác thực PIN thẻ' };
     if (p.endsWith('/change-pin')) return { action: 'ADMIN_CARD_CHANGE_PIN', label: 'Đổi PIN thẻ' };
+    if (p.endsWith('/reset-pin')) return { action: 'ADMIN_CARD_RESET_PIN', label: 'Đặt lại PIN thẻ' };
     if (p.endsWith('/profile')) return { action: 'ADMIN_CARD_PROFILE_UPDATE', label: 'Cập nhật hồ sơ trên thẻ' };
     if (p.endsWith('/photo')) {
       return m === 'DELETE'
@@ -40,6 +53,7 @@ function resolveAdminAuditAction(method: string, path: string): { action: string
   }
   if (p.startsWith('/attendance')) {
     if (p.endsWith('/tap')) return { action: 'TEACHER_ATTENDANCE_TAP', label: 'Điểm danh quẹt thẻ' };
+    if (p.endsWith('/excuse')) return { action: 'TEACHER_ATTENDANCE_EXCUSE', label: 'Cập nhật nghỉ phép' };
     if (p.includes('/sessions/') && p.endsWith('/status')) {
       return { action: 'TEACHER_SESSION_STATUS', label: 'Khóa/mở khóa ca học' };
     }
@@ -117,6 +131,7 @@ export function adminAuditMiddleware(req: Request, res: Response, next: NextFunc
 
   const originalJson = res.json.bind(res);
   let capturedBody: unknown = null;
+  const adminPath = (req.originalUrl || req.path).split('?')[0].replace(/^\/api\/v1\/admin/, '') || '/';
 
   res.json = ((body: unknown) => {
     capturedBody = body;
@@ -126,7 +141,7 @@ export function adminAuditMiddleware(req: Request, res: Response, next: NextFunc
   res.on('finish', () => {
     const statusCode = res.statusCode;
     const isSuccess = statusCode >= 200 && statusCode < 400;
-    const { action, label } = resolveAdminAuditAction(req.method, req.path);
+    const { action, label } = resolveAdminAuditAction(req.method, adminPath);
 
     const responseObj = capturedBody && typeof capturedBody === 'object'
       ? (capturedBody as Record<string, unknown>)
