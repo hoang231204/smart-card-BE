@@ -21,6 +21,22 @@ function resolveAdminAuditAction(method: string, path: string): { action: string
     if (m === 'PUT' || m === 'PATCH') return { action: 'ADMIN_ROOM_UPDATE', label: 'Cập nhật phòng học' };
     if (m === 'DELETE') return { action: 'ADMIN_ROOM_DELETE', label: 'Xóa phòng học' };
   }
+  if (p.startsWith('/faculties')) {
+    if (p.includes('/classes')) {
+      if (m === 'POST') return { action: 'ADMIN_CLASS_CREATE', label: 'Thêm lớp hành chính' };
+      if (m === 'DELETE') return { action: 'ADMIN_CLASS_DELETE', label: 'Xóa lớp hành chính' };
+      return { action: 'ADMIN_CLASS_UPDATE', label: 'Cập nhật lớp hành chính' };
+    }
+    if (p.includes('/majors')) {
+      if (m === 'POST') return { action: 'ADMIN_MAJOR_CREATE', label: 'Thêm ngành học' };
+      if (m === 'DELETE') return { action: 'ADMIN_MAJOR_DELETE', label: 'Xóa ngành học' };
+      return { action: 'ADMIN_MAJOR_UPDATE', label: 'Cập nhật ngành học' };
+    }
+    if (p.endsWith('/status')) return { action: 'ADMIN_FACULTY_STATUS', label: 'Khóa/mở khóa khoa' };
+    if (m === 'POST') return { action: 'ADMIN_FACULTY_CREATE', label: 'Thêm khoa' };
+    if (m === 'DELETE') return { action: 'ADMIN_FACULTY_DELETE', label: 'Xóa khoa' };
+    return { action: 'ADMIN_FACULTY_UPDATE', label: 'Cập nhật khoa' };
+  }
   if (p.startsWith('/students')) {
     if (m === 'POST') return { action: 'ADMIN_STUDENT_CREATE', label: 'Tạo sinh viên' };
     if (p.endsWith('/status')) return { action: 'ADMIN_STUDENT_STATUS', label: 'Đổi trạng thái sinh viên' };

@@ -76,11 +76,7 @@ export function validateCreateStudent(req: Request, _res: Response, next: NextFu
   } = (req.body ?? {}) as Record<string, unknown>;
 
   const studentId = String(rawStudentId ?? studentCode ?? '').trim().toUpperCase();
-  if (!studentId) {
-    next(new AppError('Mã sinh viên không được để trống', 400, 'INVALID_REQUEST'));
-    return;
-  }
-  if (!STUDENT_ID_REGEX.test(studentId)) {
+  if (studentId && !STUDENT_ID_REGEX.test(studentId)) {
     next(
       new AppError(
         'Mã sinh viên chỉ gồm chữ, số, dấu gạch ngang/gạch dưới và tối đa 32 ký tự',

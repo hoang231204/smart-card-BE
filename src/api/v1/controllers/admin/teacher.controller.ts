@@ -33,11 +33,11 @@ export async function handleCreateTeacher(req: Request, res: Response): Promise<
     phone?: string | null;
     department?: string | null;
   };
-  if (!teacherCode?.trim() || !fullName?.trim()) {
-    throw new AppError('Mã giáo viên và họ tên là bắt buộc.', 400, 'INVALID_REQUEST');
+  if (!fullName?.trim()) {
+    throw new AppError('Họ tên giảng viên là bắt buộc.', 400, 'INVALID_REQUEST');
   }
   const data = await createTeacher({
-    teacherCode,
+    teacherCode: teacherCode?.trim() || undefined,
     fullName,
     username,
     password,

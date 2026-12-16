@@ -5,6 +5,7 @@ import { AppError } from '../../middlewares/errorHandler';
 import {
   ApduLog,
   Card,
+  Faculty,
   Order,
   PaymentChallenge,
   sequelize,
@@ -63,6 +64,67 @@ export async function listStudents(_req: Request, res: Response): Promise<void> 
   });
 }
 
+async function generateNextStudentCode(
+  facultyCodeRaw: string | undefined,
+  facultyName: string,
+  academicYear: string
+): Promise<string> {
+  let codePrefix = (facultyCodeRaw ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  if (!codePrefix && facultyName.trim()) {
+    const matchedFaculty = await Faculty.findOne({
+      where: {
+        [Op.or]: [
+          { name: facultyName.trim() },
+          { code: facultyName.trim().toUpperCase() },
+        ],
+      },
+      attributes: ['code'],
+    });
+    if (matchedFaculty?.code) {
+      codePrefix = matchedFaculty.code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    }
+  }
+
+  if (!codePrefix) {
+    codePrefix = 'SV';
+  }
+
+  const yearMatch = academicYear.match(/\b(20\d{2})\b/);
+  const year2 = yearMatch ? yearMatch[1].slice(-2) : String(new Date().getFullYear()).slice(-2);
+  const prefix = `${codePrefix}${year2}`;
+  const regex = new RegExp(`^${prefix}(\\d+)$`, 'i');
+
+  const [students, users] = await Promise.all([
+    Student.findAll({
+      where: { studentId: { [Op.like]: `${prefix}%` } },
+      attributes: ['studentId'],
+    }),
+    User.findAll({
+      where: { username: { [Op.like]: `${prefix}%` } },
+      attributes: ['username'],
+    }),
+  ]);
+
+  let maxNum = -1;
+  for (const s of students) {
+    const m = regex.exec(s.studentId.trim());
+    if (m) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  for (const u of users) {
+    const m = regex.exec(u.username.trim());
+    if (m) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+
+  return `${prefix}${String(maxNum + 1).padStart(3, '0')}`;
+}
+
 /**
  * POST /api/v1/admin/students
  * Creates User (STUDENT) + encrypted Student profile + Wallet (0 VND) atomically.
@@ -71,6 +133,7 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
   const {
     studentId: rawStudentId,
     studentCode,
+    facultyCode,
     fullName,
     dateOfBirth = '',
     email = '',
@@ -90,6 +153,7 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
   } = req.body as {
     studentId?: string;
     studentCode?: string;
+    facultyCode?: string;
     fullName?: string;
     dateOfBirth?: string;
     email?: string;
@@ -108,10 +172,12 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
     password?: string;
   };
 
-  const studentId = (rawStudentId ?? studentCode ?? '').trim().toUpperCase();
-  if (!studentId || !fullName?.trim()) {
-    throw new AppError('studentId and fullName are required', 400, 'INVALID_REQUEST');
+  if (!fullName?.trim()) {
+    throw new AppError('Họ và tên sinh viên (fullName) là bắt buộc.', 400, 'INVALID_REQUEST');
   }
+
+  const manualId = (rawStudentId ?? studentCode ?? '').trim().toUpperCase();
+  const studentId = manualId || (await generateNextStudentCode(facultyCode, faculty, academicYear));
   if (studentId.length > 32) {
     throw new AppError('studentId must be at most 32 characters', 400, 'INVALID_REQUEST');
   }

@@ -7,12 +7,15 @@ import { Classroom } from './Classroom';
 import { ClassroomAttendance } from './ClassroomAttendance';
 import { ClassroomStudent } from './ClassroomStudent';
 import { DepositOrder } from './DepositOrder';
+import { Faculty } from './Faculty';
 import { LedgerEntry } from './LedgerEntry';
+import { Major } from './Major';
 import { Order } from './Order';
 import { PaymentChallenge } from './PaymentChallenge';
 import { Role } from './Role';
 import { Room } from './Room';
 import { Student } from './Student';
+import { StudentClass } from './StudentClass';
 import { Teacher } from './Teacher';
 import { Transaction } from './Transaction';
 import { User } from './User';
@@ -80,6 +83,13 @@ function setupAssociations(): void {
   Room.hasMany(Classroom, { foreignKey: 'roomId', as: 'classrooms', onDelete: 'SET NULL' });
   Classroom.belongsTo(Room, { foreignKey: 'roomId', as: 'roomInfo' });
 
+  // Faculty -> Major -> StudentClass (3-tier hierarchy)
+  Faculty.hasMany(Major, { foreignKey: 'facultyId', as: 'majors', onDelete: 'CASCADE' });
+  Major.belongsTo(Faculty, { foreignKey: 'facultyId', as: 'faculty' });
+
+  Major.hasMany(StudentClass, { foreignKey: 'majorId', as: 'classes', onDelete: 'CASCADE' });
+  StudentClass.belongsTo(Major, { foreignKey: 'majorId', as: 'major' });
+
   User.hasMany(Classroom, { foreignKey: 'teacherId', as: 'classrooms', onDelete: 'RESTRICT' });
   Classroom.belongsTo(User, { foreignKey: 'teacherId', as: 'teacher' });
 
@@ -134,4 +144,7 @@ export {
   ClassroomAttendance,
   Teacher,
   Room,
+  Faculty,
+  Major,
+  StudentClass,
 };

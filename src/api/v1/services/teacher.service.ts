@@ -91,8 +91,43 @@ export async function listTeachers(params?: { search?: string; status?: string }
   return items;
 }
 
+async function generateNextTeacherCode(): Promise<string> {
+  const year2 = String(new Date().getFullYear()).slice(-2);
+  const prefix = `GV${year2}`;
+  const regex = new RegExp(`^${prefix}(\\d+)$`, 'i');
+
+  const [teachers, users] = await Promise.all([
+    Teacher.findAll({
+      where: { teacherCode: { [Op.like]: `${prefix}%` } },
+      attributes: ['teacherCode'],
+    }),
+    User.findAll({
+      where: { username: { [Op.like]: `${prefix}%` } },
+      attributes: ['username'],
+    }),
+  ]);
+
+  let maxNum = -1;
+  for (const t of teachers) {
+    const m = regex.exec(t.teacherCode.trim());
+    if (m) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  for (const u of users) {
+    const m = regex.exec(u.username.trim());
+    if (m) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+
+  return `${prefix}${String(maxNum + 1).padStart(3, '0')}`;
+}
+
 export async function createTeacher(input: {
-  teacherCode: string;
+  teacherCode?: string;
   fullName: string;
   username?: string;
   password?: string;
@@ -100,16 +135,15 @@ export async function createTeacher(input: {
   phone?: string | null;
   department?: string | null;
 }): Promise<SerializedTeacher> {
-  const teacherCode = input.teacherCode.trim().toUpperCase();
   const fullName = input.fullName.trim();
+  const teacherCode = input.teacherCode?.trim()
+    ? input.teacherCode.trim().toUpperCase()
+    : await generateNextTeacherCode();
   const username = (input.username?.trim() || teacherCode).slice(0, 50);
   const rawPassword = input.password?.trim() || '123456';
 
-  if (!teacherCode) {
-    throw new AppError('Mã giáo viên là bắt buộc.', 400, 'INVALID_REQUEST');
-  }
   if (!fullName) {
-    throw new AppError('Họ tên giáo viên là bắt buộc.', 400, 'INVALID_REQUEST');
+    throw new AppError('Họ tên giảng viên là bắt buộc.', 400, 'INVALID_REQUEST');
   }
   if (username.length < 3) {
     throw new AppError('Tên đăng nhập phải có ít nhất 3 ký tự.', 400, 'INVALID_REQUEST');
