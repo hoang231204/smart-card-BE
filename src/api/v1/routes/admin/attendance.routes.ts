@@ -16,32 +16,32 @@ import {
   handleUpdateClassroom,
   handleUpdateClassroomStatus,
 } from '../../controllers/admin/attendance.controller';
-import { authenticateJWT, authorizeRoles } from '../../middlewares/admin/auth.middleware';
+import { authenticateJWT } from '../../middlewares/admin/auth.middleware';
+import { requirePermission } from '../../middlewares/admin/requirePermission.middleware';
 
 const router = Router();
 
 router.use(authenticateJWT);
-router.use(authorizeRoles('ADMIN', 'OPERATOR', 'TEACHER'));
 
 // Dashboard summary
-router.get('/summary', handleGetAttendanceSummary);
+router.get('/summary', requirePermission('attendance_view'), handleGetAttendanceSummary);
 
 // Classrooms (Tên lớp + Danh sách sinh viên)
-router.get('/classrooms', handleListClassrooms);
-router.post('/classrooms', handleCreateClassroom);
-router.get('/classrooms/:id', handleGetClassroomDetail);
-router.put('/classrooms/:id', handleUpdateClassroom);
-router.patch('/classrooms/:id/status', handleUpdateClassroomStatus);
-router.post('/classrooms/:id/students/import', handleImportClassroomStudents);
-router.delete('/classrooms/:id', handleDeleteClassroom);
+router.get('/classrooms', requirePermission('attendance_view'), handleListClassrooms);
+router.post('/classrooms', requirePermission('attendance_create'), handleCreateClassroom);
+router.get('/classrooms/:id', requirePermission('attendance_view'), handleGetClassroomDetail);
+router.put('/classrooms/:id', requirePermission('attendance_edit'), handleUpdateClassroom);
+router.patch('/classrooms/:id/status', requirePermission('attendance_edit'), handleUpdateClassroomStatus);
+router.post('/classrooms/:id/students/import', requirePermission('attendance_edit'), handleImportClassroomStudents);
+router.delete('/classrooms/:id', requirePermission('attendance_delete'), handleDeleteClassroom);
 
 // Attendance sessions inside a classroom (Phòng học, Giờ vào, Giờ ra)
-router.post('/classrooms/:id/sessions', handleCreateAttendanceSession);
-router.get('/sessions/:sessionId', handleGetAttendanceSessionDetail);
-router.put('/sessions/:sessionId', handleUpdateAttendanceSession);
-router.patch('/sessions/:sessionId/status', handleUpdateAttendanceSessionStatus);
-router.post('/sessions/:sessionId/tap', handleTapSessionAttendance);
-router.patch('/sessions/:sessionId/students/:studentCode/excuse', handleSetStudentExcused);
-router.delete('/sessions/:sessionId', handleDeleteAttendanceSession);
+router.post('/classrooms/:id/sessions', requirePermission('attendance_create'), handleCreateAttendanceSession);
+router.get('/sessions/:sessionId', requirePermission('attendance_view'), handleGetAttendanceSessionDetail);
+router.put('/sessions/:sessionId', requirePermission('attendance_edit'), handleUpdateAttendanceSession);
+router.patch('/sessions/:sessionId/status', requirePermission('attendance_edit'), handleUpdateAttendanceSessionStatus);
+router.post('/sessions/:sessionId/tap', requirePermission('attendance_edit'), handleTapSessionAttendance);
+router.patch('/sessions/:sessionId/students/:studentCode/excuse', requirePermission('attendance_edit'), handleSetStudentExcused);
+router.delete('/sessions/:sessionId', requirePermission('attendance_delete'), handleDeleteAttendanceSession);
 
 export default router;
