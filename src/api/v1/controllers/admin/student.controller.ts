@@ -14,7 +14,10 @@ import {
   User,
   Wallet,
 } from '../../models';
-import { encryptProfile } from '../../utils/aesCrypto';
+import {
+  encryptNewStudentProfile,
+  prepareProfileUpdateFields,
+} from '../../services/studentCrypto.service';
 import { normalizeAndValidatePhotoBase64 } from '../../validations/admin/student.validation';
 import { safeDecryptProfile, type StudentProfilePayload } from '../client/student.controller';
 
@@ -208,7 +211,7 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
     academicYear: academicYear.trim(),
     status,
   };
-  const encrypted = encryptProfile(profilePayload);
+  const encrypted = encryptNewStudentProfile(studentId, profilePayload);
   const normalizedPhoto = normalizeAndValidatePhotoBase64(photoBase64);
   const passwordHash = await bcrypt.hash(password, 10);
 
@@ -227,9 +230,7 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
       {
         studentId,
         userId: Number(user.id),
-        profileCiphertext: encrypted.ciphertext,
-        profileIv: encrypted.ivHex,
-        profileAuthTag: encrypted.authTagHex,
+        ...encrypted,
         photoBase64: normalizedPhoto,
       },
       { transaction: t }
@@ -300,15 +301,13 @@ export async function updateStudent(req: Request, res: Response): Promise<void> 
     throw new AppError('fullName cannot be empty', 400, 'INVALID_REQUEST');
   }
 
-  const encrypted = encryptProfile(nextProfile);
+  const encryptedFields = prepareProfileUpdateFields(student, nextProfile);
   const photoUpdate =
     body.photoBase64 !== undefined
       ? { photoBase64: normalizeAndValidatePhotoBase64(body.photoBase64) }
       : {};
   await student.update({
-    profileCiphertext: encrypted.ciphertext,
-    profileIv: encrypted.ivHex,
-    profileAuthTag: encrypted.authTagHex,
+    ...encryptedFields,
     ...photoUpdate,
   });
 
@@ -359,15 +358,11 @@ export async function updateStudentStatus(req: Request, res: Response): Promise<
     ...current,
     status,
   };
-  const encrypted = encryptProfile(nextProfile);
+  const encryptedFields = prepareProfileUpdateFields(student, nextProfile);
 
   await sequelize.transaction(async (t) => {
     await student.update(
-      {
-        profileCiphertext: encrypted.ciphertext,
-        profileIv: encrypted.ivHex,
-        profileAuthTag: encrypted.authTagHex,
-      },
+      encryptedFields,
       { transaction: t }
     );
 

@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import { AppError } from '../../middlewares/errorHandler';
 import { Student, Transaction, Wallet } from '../../models';
 import { topUpWallet } from '../../services/wallet.service';
-import { encryptProfile } from '../../utils/aesCrypto';
+import { prepareProfileUpdateFields } from '../../services/studentCrypto.service';
 import { safeDecryptProfile } from '../client/student.controller';
 
 export async function handleListWallets(req: Request, res: Response): Promise<void> {
@@ -90,12 +90,8 @@ export async function handleUpdateWalletStatus(req: Request, res: Response): Pro
   const student = await Student.findByPk(wallet.studentId);
   if (student) {
     const profile = safeDecryptProfile(student);
-    const encrypted = encryptProfile({ ...profile, walletStatus: status });
-    await student.update({
-      profileCiphertext: encrypted.ciphertext,
-      profileIv: encrypted.ivHex,
-      profileAuthTag: encrypted.authTagHex,
-    });
+    const encryptedFields = prepareProfileUpdateFields(student, { ...profile, walletStatus: status });
+    await student.update(encryptedFields);
   }
 
   res.status(200).json({

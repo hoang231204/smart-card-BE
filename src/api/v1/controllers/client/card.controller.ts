@@ -14,7 +14,12 @@ import {
 } from '../../services/card.service';
 import { getWalletByStudentId } from '../../services/wallet.service';
 import { ResetMode } from '../../services/simulator.client';
-import { safeDecryptProfile, type StudentProfilePayload } from './student.controller';
+import {
+  decryptStudentProfileWithPin,
+  wrapStudentMasterKeyForPin,
+} from '../../services/studentCrypto.service';
+import { DEFAULT_KDF_ITERATIONS } from '../../utils/aesCrypto';
+import { type StudentProfilePayload } from './student.controller';
 
 export function assertCardOwnershipIfStudent(req: Request, cardStudentId: string): void {
   if (req.user?.role === 'STUDENT' && req.user.studentId !== cardStudentId) {
@@ -191,13 +196,32 @@ export async function handleUnlockCardDetails(req: Request, res: Response): Prom
     }),
   ]);
 
-  const profile = student ? safeDecryptProfile(student) : null;
+  let profile: StudentProfilePayload | null = null;
+  if (student) {
+    if (!student.mkPinWrapped || !student.mkPinSalt) {
+      await wrapStudentMasterKeyForPin(student, pin);
+    }
+    try {
+      profile = decryptStudentProfileWithPin(student, pin);
+    } catch {
+      await wrapStudentMasterKeyForPin(student, pin);
+      profile = decryptStudentProfileWithPin(student, pin);
+    }
+  }
 
   res.status(200).json({
     success: true,
     data: {
       card: serializeCard(card),
       wallet,
+      kdf: student
+        ? {
+            algorithm: 'PBKDF2-HMAC-SHA256',
+            iterations: student.mkKdfIterations || DEFAULT_KDF_ITERATIONS,
+            keyWrap: 'AES-256-GCM',
+            decryptedByPinKdf: true,
+          }
+        : null,
       profile: profile
         ? {
             ...profile,

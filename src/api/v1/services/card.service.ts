@@ -34,7 +34,11 @@ import {
   encodeVerifyPin,
   encodeWritePhotoChunks,
 } from '../utils/apduCodec';
-import { encryptProfile } from '../utils/aesCrypto';
+import {
+  prepareProfileUpdateFields,
+  rewrapStudentMasterKeyOnPinChange,
+  wrapStudentMasterKeyForPin,
+} from './studentCrypto.service';
 import { safeDecryptProfile, type StudentProfilePayload } from '../controllers/client/student.controller';
 import { uncompressedPublicKeyToPem } from '../utils/ecdsaCrypto';
 import { ensureAppletSelected, sendApduCommand } from './apdu.service';
@@ -452,7 +456,11 @@ async function executeProvisionPipeline(params: {
       }
     }
 
-    // 10. Activate card in MySQL
+    // 10. Wrap student's Master Key with KEK derived from initial PIN (PBKDF2-HMAC-SHA256)
+    currentStep = 'WRAP_MASTER_KEY';
+    await wrapStudentMasterKeyForPin(student, initialPin);
+
+    // 11. Activate card in MySQL
     currentStep = 'ACTIVATE_CARD';
     await card.update({
       cardStatus: 'ACTIVE',
@@ -856,6 +864,11 @@ export async function changeCardPin(cardId: string, oldPin: string, newPin: stri
   });
 
   if (sw.ok) {
+    const student = await Student.findByPk(card.studentId);
+    if (student) {
+      await rewrapStudentMasterKeyOnPinChange(student, oldPin, newPin);
+    }
+
     await card.update({
       pinBlocked: false,
       pinAttemptsRemaining: 3,
@@ -935,6 +948,12 @@ export async function adminResetCardPin(params: {
 
   if (!sw.ok) {
     throw new AppError(sw.message, sw.httpStatus, sw.code, { statusWord: sw.statusWord });
+  }
+
+  // Recover student's Master Key from Admin KEK and re-wrap with the reset PIN (PBKDF2)
+  const student = await Student.findByPk(card.studentId);
+  if (student) {
+    await wrapStudentMasterKeyForPin(student, targetPin);
   }
 
   await card.update({
@@ -1172,12 +1191,8 @@ export async function updateCardProfileAndDb(params: {
   }
 
   try {
-    const encrypted = encryptProfile(merged);
-    await student.update({
-      profileCiphertext: encrypted.ciphertext,
-      profileIv: encrypted.ivHex,
-      profileAuthTag: encrypted.authTagHex,
-    });
+    const encryptedFields = prepareProfileUpdateFields(student, merged);
+    await student.update(encryptedFields);
     await card.update({ profileSyncStatus: 'SYNCED' });
   } catch (dbErr) {
     await card.update({ profileSyncStatus: 'OUT_OF_SYNC' }).catch(() => undefined);

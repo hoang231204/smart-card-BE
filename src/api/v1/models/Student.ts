@@ -18,6 +18,10 @@ export class Student extends Model<
   declare profileCiphertext: string;
   declare profileIv: string;
   declare profileAuthTag: string;
+  declare mkAdminWrapped: CreationOptional<string | null>;
+  declare mkPinWrapped: CreationOptional<string | null>;
+  declare mkPinSalt: CreationOptional<string | null>;
+  declare mkKdfIterations: CreationOptional<number>;
   declare photoBase64: CreationOptional<string | null>;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
@@ -50,6 +54,27 @@ Student.init(
       type: DataTypes.CHAR(32),
       allowNull: false,
       field: 'profile_auth_tag',
+    },
+    mkAdminWrapped: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      field: 'mk_admin_wrapped',
+    },
+    mkPinWrapped: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      field: 'mk_pin_wrapped',
+    },
+    mkPinSalt: {
+      type: DataTypes.CHAR(32),
+      allowNull: true,
+      field: 'mk_pin_salt',
+    },
+    mkKdfIterations: {
+      type: DataTypes.INTEGER.UNSIGNED,
+      allowNull: false,
+      defaultValue: 100000,
+      field: 'mk_kdf_iterations',
     },
     photoBase64: {
       type: DataTypes.TEXT('medium'),
