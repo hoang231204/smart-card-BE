@@ -3,6 +3,14 @@
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
   async up(queryInterface, Sequelize) {
+    const tables = await queryInterface.showAllTables();
+    const normalizedTables = tables.map((t) =>
+      typeof t === 'string' ? t.toLowerCase() : String(t.tableName || '').toLowerCase()
+    );
+    if (normalizedTables.includes('vietqr_deposits')) {
+      return;
+    }
+
     await queryInterface.createTable('vietqr_deposits', {
       id: {
         type: Sequelize.BIGINT.UNSIGNED,
@@ -17,23 +25,14 @@ module.exports = {
       student_id: {
         type: Sequelize.STRING(32),
         allowNull: false,
-        references: { model: 'students', key: 'student_id' },
-        onUpdate: 'CASCADE',
-        onDelete: 'RESTRICT',
       },
       actor_user_id: {
         type: Sequelize.BIGINT.UNSIGNED,
         allowNull: false,
-        references: { model: 'users', key: 'id' },
-        onUpdate: 'CASCADE',
-        onDelete: 'RESTRICT',
       },
       card_id: {
         type: Sequelize.CHAR(36),
         allowNull: true,
-        references: { model: 'cards', key: 'card_id' },
-        onUpdate: 'CASCADE',
-        onDelete: 'SET NULL',
       },
       amount: {
         type: Sequelize.BIGINT.UNSIGNED,
