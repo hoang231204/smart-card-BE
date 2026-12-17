@@ -19,6 +19,7 @@ import { StudentClass } from './StudentClass';
 import { Teacher } from './Teacher';
 import { Transaction } from './Transaction';
 import { User } from './User';
+import { VietqrDeposit } from './VietqrDeposit';
 import { Wallet } from './Wallet';
 
 function setupAssociations(): void {
@@ -75,6 +76,13 @@ function setupAssociations(): void {
 
   Transaction.hasOne(DepositOrder, { foreignKey: 'transactionId', as: 'depositOrder', onDelete: 'SET NULL' });
   DepositOrder.belongsTo(Transaction, { foreignKey: 'transactionId', as: 'transaction' });
+
+  // VietQR + SePay Deposit Orders
+  Student.hasMany(VietqrDeposit, { foreignKey: 'studentId', as: 'vietqrDeposits', onDelete: 'RESTRICT' });
+  VietqrDeposit.belongsTo(Student, { foreignKey: 'studentId', as: 'student' });
+
+  Transaction.hasOne(VietqrDeposit, { foreignKey: 'transactionId', as: 'vietqrDeposit', onDelete: 'SET NULL' });
+  VietqrDeposit.belongsTo(Transaction, { foreignKey: 'transactionId', as: 'transaction' });
 
   // Classrooms, Roster, Sessions & Attendance
   User.hasOne(Teacher, { foreignKey: 'userId', as: 'teacherProfile', onDelete: 'CASCADE' });
@@ -136,6 +144,7 @@ export {
   Transaction,
   LedgerEntry,
   DepositOrder,
+  VietqrDeposit,
   AuditLog,
   ApduLog,
   Classroom,

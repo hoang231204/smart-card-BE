@@ -7,6 +7,7 @@ import orderRoutes from './order.routes';
 import paymentRoutes from './payment.routes';
 import studentRoutes from './student.routes';
 import transactionRoutes from './transaction.routes';
+import vietqrRoutes from './vietqr.routes';
 import vnpayRoutes from './vnpay.routes';
 import walletRoutes from './wallet.routes';
 
@@ -20,6 +21,7 @@ router.use('/cards', cardRoutes);
 router.use('/wallets', walletRoutes);
 router.use('/orders', orderRoutes);
 router.use('/payments/vnpay', vnpayRoutes);
+router.use('/payments/vietqr', vietqrRoutes);
 router.use('/payments', paymentRoutes);
 router.use('/transactions', transactionRoutes);
 

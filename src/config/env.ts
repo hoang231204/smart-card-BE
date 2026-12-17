@@ -43,4 +43,14 @@ export const env = {
       .map((s) => s.trim())
       .filter(Boolean),
   },
+  vietqr: {
+    bankId: (process.env.VIETQR_BANK_ID ?? '').trim().toUpperCase(),
+    accountNo: (process.env.VIETQR_ACCOUNT_NO ?? '').trim(),
+    accountName: (process.env.VIETQR_ACCOUNT_NAME ?? '').trim(),
+    template: (process.env.VIETQR_TEMPLATE ?? 'compact2').trim(),
+    sepayApiKey: (process.env.SEPAY_WEBHOOK_API_KEY ?? '').trim(),
+    minAmount: Number(process.env.VIETQR_MIN_AMOUNT ?? 2000),
+    maxAmount: Number(process.env.VIETQR_MAX_AMOUNT ?? 50000000),
+    expireMinutes: Number(process.env.VIETQR_EXPIRE_MINUTES ?? 15),
+  },
 } as const;
