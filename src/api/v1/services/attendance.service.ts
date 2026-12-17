@@ -8,6 +8,7 @@ import {
   ClassroomStudent,
   Room,
   sequelize,
+  Student,
   Teacher,
   User,
 } from '../models';
@@ -881,6 +882,18 @@ export async function getAttendanceSessionDetail(params: {
     User.findByPk(classroom.teacherId, { attributes: ['id', 'username'] }),
   ]);
 
+  const studentCodes = Array.from(new Set(rows.map((r) => r.studentCode.trim().toUpperCase())));
+  const studentPhotos =
+    studentCodes.length > 0
+      ? await Student.findAll({
+          where: { studentId: { [Op.in]: studentCodes } },
+          attributes: ['studentId', 'photoBase64'],
+        })
+      : [];
+  const photoByCode = new Map<string, string | null>(
+    studentPhotos.map((s) => [s.studentId.trim().toUpperCase(), s.photoBase64 ?? null])
+  );
+
   return {
     id: Number(session.id),
     classroomId: Number(classroom.id),
@@ -900,7 +913,10 @@ export async function getAttendanceSessionDetail(params: {
     checkOutLateMinutes: Number(session.checkOutLateMinutes ?? classroom.checkOutLateMinutes ?? 15),
     enforceTimeWindow: session.enforceTimeWindow !== false,
     stats: computeStats(rows),
-    students: rows.map(serializeAttendanceRow),
+    students: rows.map((r) => ({
+      ...serializeAttendanceRow(r),
+      photoBase64: photoByCode.get(r.studentCode.trim().toUpperCase()) ?? null,
+    })),
     createdAt: session.createdAt as Date,
   };
 }
