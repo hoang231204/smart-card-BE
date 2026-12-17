@@ -8,10 +8,12 @@ import {
   deleteClassroom,
   getAttendanceDashboardSummary,
   getAttendanceSessionDetail,
+  getClassroomAttendanceSummaryReport,
   getClassroomDetail,
   importStudentsToClassroom,
   listClassrooms,
   listMyStudentAttendances,
+  requestMySessionExcuse,
   setStudentSessionExcused,
   tapMySessionAttendance,
   tapSessionAttendance,
@@ -59,6 +61,8 @@ export async function handleCreateClassroom(req: Request, res: Response): Promis
     lateGraceMinutes,
     checkOutEarlyMinutes,
     checkOutLateMinutes,
+    totalSessions,
+    maxExcusedAbsences,
     students,
   } = (req.body ?? {}) as {
     name?: string;
@@ -69,6 +73,8 @@ export async function handleCreateClassroom(req: Request, res: Response): Promis
     lateGraceMinutes?: number;
     checkOutEarlyMinutes?: number;
     checkOutLateMinutes?: number;
+    totalSessions?: number;
+    maxExcusedAbsences?: number;
     students?: AttendanceStudentInput[];
   };
   if (!name || !name.trim()) {
@@ -94,6 +100,8 @@ export async function handleCreateClassroom(req: Request, res: Response): Promis
     lateGraceMinutes,
     checkOutEarlyMinutes,
     checkOutLateMinutes,
+    totalSessions,
+    maxExcusedAbsences,
     students: Array.isArray(students) ? students : [],
   });
   res.status(201).json({ success: true, data: created });
@@ -136,6 +144,8 @@ export async function handleUpdateClassroom(req: Request, res: Response): Promis
     lateGraceMinutes,
     checkOutEarlyMinutes,
     checkOutLateMinutes,
+    totalSessions,
+    maxExcusedAbsences,
   } = (req.body ?? {}) as {
     name?: string;
     teacherId?: number | string | null;
@@ -145,6 +155,8 @@ export async function handleUpdateClassroom(req: Request, res: Response): Promis
     lateGraceMinutes?: number;
     checkOutEarlyMinutes?: number;
     checkOutLateMinutes?: number;
+    totalSessions?: number;
+    maxExcusedAbsences?: number;
   };
   if (!name || !name.trim()) {
     throw new AppError('Tên lớp học (name) là bắt buộc.', 400, 'INVALID_REQUEST');
@@ -172,8 +184,23 @@ export async function handleUpdateClassroom(req: Request, res: Response): Promis
     lateGraceMinutes,
     checkOutEarlyMinutes,
     checkOutLateMinutes,
+    totalSessions,
+    maxExcusedAbsences,
   });
   res.status(200).json({ success: true, data: updated });
+}
+
+export async function handleGetClassroomAttendanceReport(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const classroomId = parsePositiveId(String(req.params.id), 'classroom id');
+  const report = await getClassroomAttendanceSummaryReport({
+    classroomId,
+    requesterUserId: req.user!.userId,
+    requesterRole: req.user!.role,
+  });
+  res.status(200).json({ success: true, data: report });
 }
 
 export async function handleUpdateClassroomStatus(req: Request, res: Response): Promise<void> {
@@ -398,6 +425,19 @@ export async function handleTapMyAttendance(req: Request, res: Response): Promis
     sessionId,
     studentCode,
     phase,
+  });
+  res.status(200).json({ success: true, data });
+}
+
+export async function handleRequestMyExcuse(req: Request, res: Response): Promise<void> {
+  const studentCode = req.user?.studentId;
+  if (!studentCode) {
+    throw new AppError('Student identity not found on token', 403, 'FORBIDDEN');
+  }
+  const sessionId = parsePositiveId(String(req.params.sessionId), 'session id');
+  const data = await requestMySessionExcuse({
+    sessionId,
+    studentCode,
   });
   res.status(200).json({ success: true, data });
 }

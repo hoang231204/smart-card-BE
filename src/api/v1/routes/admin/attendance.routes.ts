@@ -6,6 +6,7 @@ import {
   handleDeleteClassroom,
   handleGetAttendanceSessionDetail,
   handleGetAttendanceSummary,
+  handleGetClassroomAttendanceReport,
   handleGetClassroomDetail,
   handleImportClassroomStudents,
   handleListClassrooms,
@@ -30,6 +31,7 @@ router.get('/summary', requirePermission('attendance_view'), handleGetAttendance
 router.get('/classrooms', requirePermission('attendance_view'), handleListClassrooms);
 router.post('/classrooms', requirePermission('attendance_create'), handleCreateClassroom);
 router.get('/classrooms/:id', requirePermission('attendance_view'), handleGetClassroomDetail);
+router.get('/classrooms/:id/report', requirePermission('attendance_view'), handleGetClassroomAttendanceReport);
 router.put('/classrooms/:id', requirePermission('attendance_edit'), handleUpdateClassroom);
 router.patch('/classrooms/:id/status', requirePermission('attendance_edit'), handleUpdateClassroomStatus);
 router.post('/classrooms/:id/students/import', requirePermission('attendance_edit'), handleImportClassroomStudents);

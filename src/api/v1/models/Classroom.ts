@@ -25,6 +25,8 @@ export class Classroom extends Model<
   declare lateGraceMinutes: CreationOptional<number>;
   declare checkOutEarlyMinutes: CreationOptional<number>;
   declare checkOutLateMinutes: CreationOptional<number>;
+  declare totalSessions: CreationOptional<number>;
+  declare maxExcusedAbsences: CreationOptional<number>;
   declare teacherId: number;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
@@ -93,6 +95,18 @@ Classroom.init(
       allowNull: false,
       defaultValue: 15,
       field: 'check_out_late_minutes',
+    },
+    totalSessions: {
+      type: DataTypes.INTEGER.UNSIGNED,
+      allowNull: false,
+      defaultValue: 10,
+      field: 'total_sessions',
+    },
+    maxExcusedAbsences: {
+      type: DataTypes.INTEGER.UNSIGNED,
+      allowNull: false,
+      defaultValue: 2,
+      field: 'max_excused_absences',
     },
     teacherId: {
       type: DataTypes.BIGINT.UNSIGNED,

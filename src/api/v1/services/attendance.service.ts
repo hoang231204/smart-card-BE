@@ -344,6 +344,8 @@ export async function listClassrooms(params: {
       lateGraceMinutes: Number(c.lateGraceMinutes ?? 15),
       checkOutEarlyMinutes: Number(c.checkOutEarlyMinutes ?? 45),
       checkOutLateMinutes: Number(c.checkOutLateMinutes ?? 15),
+      totalSessions: Number(c.totalSessions ?? 10),
+      maxExcusedAbsences: Number(c.maxExcusedAbsences ?? 2),
       teacherId: tid,
       teacherUsername: teacherFullNameById.get(tid) ?? uname,
       studentCount: studentCountByClass.get(cid) ?? 0,
@@ -363,6 +365,8 @@ export async function createClassroom(params: {
   lateGraceMinutes?: number;
   checkOutEarlyMinutes?: number;
   checkOutLateMinutes?: number;
+  totalSessions?: number;
+  maxExcusedAbsences?: number;
   students?: AttendanceStudentInput[];
 }) {
   const name = params.name.trim();
@@ -404,6 +408,8 @@ export async function createClassroom(params: {
         lateGraceMinutes: clampMinutes(params.lateGraceMinutes, 15),
         checkOutEarlyMinutes: clampMinutes(params.checkOutEarlyMinutes, 45),
         checkOutLateMinutes: clampMinutes(params.checkOutLateMinutes, 15),
+        totalSessions: Math.max(1, clampMinutes(params.totalSessions, 10, 200)),
+        maxExcusedAbsences: clampMinutes(params.maxExcusedAbsences, 2, 200),
         teacherId: Number(assignedTeacher.id),
       },
       { transaction: t }
@@ -513,6 +519,8 @@ export async function getClassroomDetail(params: {
     lateGraceMinutes: Number(classroom.lateGraceMinutes ?? 15),
     checkOutEarlyMinutes: Number(classroom.checkOutEarlyMinutes ?? 45),
     checkOutLateMinutes: Number(classroom.checkOutLateMinutes ?? 15),
+    totalSessions: Number(classroom.totalSessions ?? 10),
+    maxExcusedAbsences: Number(classroom.maxExcusedAbsences ?? 2),
     teacherId: Number(classroom.teacherId),
     teacherUsername: teacherProfile
       ? `${teacherProfile.fullName} (${teacherProfile.teacherCode})`
@@ -597,6 +605,8 @@ export async function updateClassroom(params: {
   lateGraceMinutes?: number;
   checkOutEarlyMinutes?: number;
   checkOutLateMinutes?: number;
+  totalSessions?: number;
+  maxExcusedAbsences?: number;
 }) {
   const classroom = await Classroom.findByPk(params.classroomId);
   if (!classroom) {
@@ -618,6 +628,8 @@ export async function updateClassroom(params: {
     lateGraceMinutes?: number;
     checkOutEarlyMinutes?: number;
     checkOutLateMinutes?: number;
+    totalSessions?: number;
+    maxExcusedAbsences?: number;
   } = {
     name: trimmedName.slice(0, 255),
   };
@@ -633,6 +645,12 @@ export async function updateClassroom(params: {
   }
   if (params.checkOutLateMinutes !== undefined) {
     updatePayload.checkOutLateMinutes = clampMinutes(params.checkOutLateMinutes, 15);
+  }
+  if (params.totalSessions !== undefined) {
+    updatePayload.totalSessions = Math.max(1, clampMinutes(params.totalSessions, 10, 200));
+  }
+  if (params.maxExcusedAbsences !== undefined) {
+    updatePayload.maxExcusedAbsences = clampMinutes(params.maxExcusedAbsences, 2, 200);
   }
 
   if (params.teacherId !== undefined && params.requesterRole === 'ADMIN') {
@@ -1479,7 +1497,7 @@ export async function listMyStudentAttendances(studentCode: string) {
       {
         model: Classroom,
         as: 'classroom',
-        attributes: ['id', 'name', 'status'],
+        attributes: ['id', 'name', 'status', 'totalSessions', 'maxExcusedAbsences'],
       },
       {
         model: AttendanceSession,
@@ -1503,17 +1521,29 @@ export async function listMyStudentAttendances(studentCode: string) {
     order: [['createdAt', 'DESC']],
   });
 
+  const excusedCountByClassroom = new Map<number, number>();
+  for (const r of rows) {
+    if (r.checkInStatus === 'EXCUSED') {
+      const cid = Number(r.classroomId);
+      excusedCountByClassroom.set(cid, (excusedCountByClassroom.get(cid) ?? 0) + 1);
+    }
+  }
+
   return rows.map((row) => {
     const cls = (row as unknown as { classroom?: Classroom }).classroom;
     const sess = (row as unknown as { session?: AttendanceSession }).session;
+    const cid = cls ? Number(cls.id) : Number(row.classroomId);
     return {
       ...serializeAttendanceRow(row),
       classroom: cls
         ? {
-            id: Number(cls.id),
+            id: cid,
             name: cls.name,
             classroomStatus: (cls.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
             sessionStatus: (sess?.status ?? 'ACTIVE') as 'ACTIVE' | 'LOCKED',
+            totalSessions: Number(cls.totalSessions ?? 10),
+            maxExcusedAbsences: Number(cls.maxExcusedAbsences ?? 2),
+            usedExcusedAbsences: excusedCountByClassroom.get(cid) ?? 0,
             checkInEarlyMinutes: Number(sess?.checkInEarlyMinutes ?? 15),
             lateGraceMinutes: Number(sess?.lateGraceMinutes ?? 15),
             checkOutEarlyMinutes: Number(sess?.checkOutEarlyMinutes ?? 45),
@@ -1528,6 +1558,195 @@ export async function listMyStudentAttendances(studentCode: string) {
         : null,
     };
   });
+}
+
+/**
+ * Student self-service excused absence request (user-app).
+ * Checks classroom's `maxExcusedAbsences` limit; if exceeded, rejects with
+ * "Bạn đã nghỉ quá số ngày quy định."
+ */
+export async function requestMySessionExcuse(params: {
+  sessionId: number;
+  studentCode: string;
+}): Promise<{
+  record: SerializedAttendanceRecord;
+  usedExcusedAbsences: number;
+  maxExcusedAbsences: number;
+}> {
+  const cleanCode = params.studentCode.trim().toUpperCase();
+  const session = await AttendanceSession.findByPk(params.sessionId);
+  if (!session) {
+    throw new AppError(`Attendance session not found: ${params.sessionId}`, 404, 'SESSION_NOT_FOUND');
+  }
+  const classroom = await Classroom.findByPk(session.classroomId);
+  if (!classroom) {
+    throw new AppError(`Classroom not found: ${session.classroomId}`, 404, 'CLASSROOM_NOT_FOUND');
+  }
+
+  if (classroom.status === 'LOCKED' || session.status === 'LOCKED') {
+    throw new AppError('Ca học đã bị khóa, không thể đăng ký nghỉ phép.', 423, 'SESSION_LOCKED');
+  }
+
+  const row = await ClassroomAttendance.findOne({
+    where: {
+      sessionId: Number(session.id),
+      studentCode: cleanCode,
+    },
+  });
+  if (!row) {
+    throw new AppError('Bạn không thuộc danh sách ca học này.', 404, 'STUDENT_NOT_IN_SESSION');
+  }
+
+  if (row.checkInStatus === 'EXCUSED') {
+    throw new AppError('Bạn đã đăng ký nghỉ phép cho ca học này rồi.', 409, 'ALREADY_EXCUSED');
+  }
+  if (row.checkInStatus !== 'ABSENT') {
+    throw new AppError(
+      'Bạn đã điểm danh cho ca học này nên không thể đăng ký nghỉ phép.',
+      409,
+      'ALREADY_CHECKED_IN'
+    );
+  }
+
+  const maxExcusedAbsences = Number(classroom.maxExcusedAbsences ?? 2);
+  const usedExcusedCount = await ClassroomAttendance.count({
+    where: {
+      classroomId: Number(classroom.id),
+      studentCode: cleanCode,
+      checkInStatus: 'EXCUSED',
+    },
+  });
+
+  if (usedExcusedCount >= maxExcusedAbsences) {
+    throw new AppError(
+      'Bạn đã nghỉ quá số ngày quy định.',
+      400,
+      'EXCUSE_LIMIT_EXCEEDED'
+    );
+  }
+
+  await row.update({
+    checkInStatus: 'EXCUSED',
+    checkInTime: null,
+    lateMinutes: 0,
+    checkOutStatus: 'EXCUSED',
+    checkOutTime: null,
+    completed: false,
+  });
+
+  return {
+    record: serializeAttendanceRow(row),
+    usedExcusedAbsences: usedExcusedCount + 1,
+    maxExcusedAbsences,
+  };
+}
+
+/**
+ * Aggregated attendance summary report across all sessions of a classroom (for Excel export).
+ */
+export async function getClassroomAttendanceSummaryReport(params: {
+  classroomId: number;
+  requesterUserId: number;
+  requesterRole: string;
+}): Promise<{
+  classroomId: number;
+  classroomName: string;
+  totalSessions: number;
+  plannedSessions: number;
+  maxExcusedAbsences: number;
+  rows: Array<{
+    stt: number;
+    studentCode: string;
+    fullName: string;
+    className: string;
+    totalSessions: number;
+    completed: number;
+    incomplete: number;
+    excused: number;
+    absent: number;
+  }>;
+}> {
+  const classroom = await Classroom.findByPk(params.classroomId);
+  if (!classroom) {
+    throw new AppError(`Classroom not found: ${params.classroomId}`, 404, 'CLASSROOM_NOT_FOUND');
+  }
+  assertClassroomAccess(classroom, params.requesterUserId, params.requesterRole);
+
+  const [rosterRows, sessionRows] = await Promise.all([
+    ClassroomStudent.findAll({
+      where: { classroomId: Number(classroom.id) },
+      order: [['studentCode', 'ASC']],
+    }),
+    AttendanceSession.findAll({
+      where: { classroomId: Number(classroom.id) },
+      attributes: ['id'],
+    }),
+  ]);
+
+  const sessionIds = sessionRows.map((s) => Number(s.id));
+  const attendanceRows =
+    sessionIds.length > 0
+      ? await ClassroomAttendance.findAll({
+          where: { sessionId: { [Op.in]: sessionIds } },
+        })
+      : [];
+
+  // Map: studentCode -> Map<sessionId, ClassroomAttendance>
+  const attendanceByStudent = new Map<string, Map<number, ClassroomAttendance>>();
+  for (const r of attendanceRows) {
+    const code = r.studentCode.trim().toUpperCase();
+    const sid = Number(r.sessionId ?? 0);
+    let sessionMap = attendanceByStudent.get(code);
+    if (!sessionMap) {
+      sessionMap = new Map();
+      attendanceByStudent.set(code, sessionMap);
+    }
+    sessionMap.set(sid, r);
+  }
+
+  const totalSessionsCount = sessionIds.length;
+  const rows = rosterRows.map((st, idx) => {
+    const code = st.studentCode.trim().toUpperCase();
+    const sessionMap = attendanceByStudent.get(code);
+    let completed = 0;
+    let incomplete = 0;
+    let excused = 0;
+    let absent = 0;
+
+    for (const sid of sessionIds) {
+      const rec = sessionMap?.get(sid);
+      if (!rec || rec.checkInStatus === 'ABSENT') {
+        absent += 1;
+      } else if (rec.checkInStatus === 'EXCUSED') {
+        excused += 1;
+      } else if (rec.completed) {
+        completed += 1;
+      } else {
+        incomplete += 1;
+      }
+    }
+
+    return {
+      stt: idx + 1,
+      studentCode: st.studentCode,
+      fullName: st.fullName,
+      className: st.className ?? '',
+      totalSessions: totalSessionsCount,
+      completed,
+      incomplete,
+      excused,
+      absent,
+    };
+  });
+
+  return {
+    classroomId: Number(classroom.id),
+    classroomName: classroom.name,
+    totalSessions: totalSessionsCount,
+    plannedSessions: Number(classroom.totalSessions ?? 10),
+    maxExcusedAbsences: Number(classroom.maxExcusedAbsences ?? 2),
+    rows,
+  };
 }
 
 export async function tapMySessionAttendance(params: {
