@@ -1587,6 +1587,22 @@ export async function requestMySessionExcuse(params: {
     throw new AppError('Ca học đã bị khóa, không thể đăng ký nghỉ phép.', 423, 'SESSION_LOCKED');
   }
 
+  // Only allow excuse request strictly BEFORE the session start time (Vietnam time)
+  const vnNow = getVietnamNow();
+  const startMin = parseHHmmToMinutes(session.startTime);
+  const hasStarted =
+    vnNow.isoDate > session.sessionDate ||
+    (vnNow.isoDate === session.sessionDate &&
+      !Number.isNaN(startMin) &&
+      vnNow.minutesOfDay >= startMin);
+  if (hasStarted) {
+    throw new AppError(
+      'Chỉ có thể đăng ký nghỉ phép trước thời điểm buổi học bắt đầu.',
+      400,
+      'EXCUSE_DEADLINE_PASSED'
+    );
+  }
+
   const row = await ClassroomAttendance.findOne({
     where: {
       sessionId: Number(session.id),
