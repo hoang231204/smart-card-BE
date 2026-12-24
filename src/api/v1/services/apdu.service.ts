@@ -136,69 +136,75 @@ async function restoreCardSessionFromSnapshot(card: Card): Promise<{
  * previous in-memory session expired or was terminated.
  */
 export async function ensureAppletSelected(card: Card): Promise<string> {
-  if (card.cardStatus === 'REVOKED') {
-    throw new AppError('Card has been revoked', 409, 'CARD_REVOKED');
-  }
+  return sessionLock.runExclusive(`card-session:${card.cardId}`, async () => {
+    // Always reload from DB so callers holding a stale Card instance (e.g. after verifyCardPin
+    // restored a new simulator session) reuse the active sessionId instead of triggering SESSION_BUSY.
+    await card.reload();
 
-  let sessionId = card.simulatorSessionId;
-  let needsSelect = false;
-  let expiresAt: string | null = null;
+    if (card.cardStatus === 'REVOKED') {
+      throw new AppError('Card has been revoked', 409, 'CARD_REVOKED');
+    }
 
-  if (!sessionId) {
-    const restored = await restoreCardSessionFromSnapshot(card);
-    sessionId = restored.sessionId;
-    expiresAt = restored.expiresAt;
-    needsSelect = true;
-  } else {
-    let status;
-    try {
-      status = await simulatorClient.getSessionStatus(sessionId);
-    } catch (err) {
-      if (err instanceof SimulatorError && err.code === 'SESSION_NOT_FOUND') {
-        const restored = await restoreCardSessionFromSnapshot(card);
-        sessionId = restored.sessionId;
-        expiresAt = restored.expiresAt;
-        needsSelect = true;
-      } else {
-        throw err;
+    let sessionId = card.simulatorSessionId;
+    let needsSelect = false;
+    let expiresAt: string | null = null;
+
+    if (!sessionId) {
+      const restored = await restoreCardSessionFromSnapshot(card);
+      sessionId = restored.sessionId;
+      expiresAt = restored.expiresAt;
+      needsSelect = true;
+    } else {
+      let status;
+      try {
+        status = await simulatorClient.getSessionStatus(sessionId);
+      } catch (err) {
+        if (err instanceof SimulatorError && err.code === 'SESSION_NOT_FOUND') {
+          const restored = await restoreCardSessionFromSnapshot(card);
+          sessionId = restored.sessionId;
+          expiresAt = restored.expiresAt;
+          needsSelect = true;
+        } else {
+          throw err;
+        }
+      }
+
+      if (status) {
+        if (status.status === 'TERMINATED') {
+          const restored = await restoreCardSessionFromSnapshot(card);
+          sessionId = restored.sessionId;
+          expiresAt = restored.expiresAt;
+          needsSelect = true;
+        } else if (!status.applet?.installed) {
+          throw new AppError(
+            'Applet is not installed on this simulator session',
+            409,
+            'APPLET_NOT_INSTALLED'
+          );
+        } else {
+          expiresAt = status.expiresAt ?? null;
+          needsSelect = !status.applet.selected;
+        }
       }
     }
 
-    if (status) {
-      if (status.status === 'TERMINATED') {
-        const restored = await restoreCardSessionFromSnapshot(card);
-        sessionId = restored.sessionId;
-        expiresAt = restored.expiresAt;
-        needsSelect = true;
-      } else if (!status.applet?.installed) {
-        throw new AppError(
-          'Applet is not installed on this simulator session',
-          409,
-          'APPLET_NOT_INSTALLED'
-        );
-      } else {
-        expiresAt = status.expiresAt ?? null;
-        needsSelect = !status.applet.selected;
-      }
+    if (needsSelect) {
+      await sendApduCommand({
+        sessionId,
+        cardId: card.cardId,
+        commandName: 'SELECT',
+        commandHex: encodeSelect(card.appletAid || DEFAULT_APPLET_AID),
+      });
     }
-  }
 
-  if (needsSelect) {
-    await sendApduCommand({
-      sessionId,
-      cardId: card.cardId,
-      commandName: 'SELECT',
-      commandHex: encodeSelect(card.appletAid || DEFAULT_APPLET_AID),
-    });
-  }
+    if (card.simulatorStatus !== 'ACTIVE' || expiresAt) {
+      await card.update({
+        simulatorSessionId: sessionId,
+        simulatorStatus: 'ACTIVE',
+        sessionExpiresAt: expiresAt ? new Date(expiresAt) : card.sessionExpiresAt,
+      });
+    }
 
-  if (card.simulatorStatus !== 'ACTIVE' || expiresAt) {
-    await card.update({
-      simulatorSessionId: sessionId,
-      simulatorStatus: 'ACTIVE',
-      sessionExpiresAt: expiresAt ? new Date(expiresAt) : card.sessionExpiresAt,
-    });
-  }
-
-  return sessionId;
+    return sessionId;
+  });
 }
