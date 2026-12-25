@@ -51,7 +51,8 @@ export function validateCreateOrder(req: Request, _res: Response, next: NextFunc
   if (
     paymentMethod !== undefined &&
     paymentMethod !== 'SMART_CARD_WALLET' &&
-    paymentMethod !== 'VIETQR_SEPAY'
+    paymentMethod !== 'VIETQR_SEPAY' &&
+    paymentMethod !== 'CASH'
   ) {
     next(new AppError('Phương thức thanh toán không hợp lệ.', 400, 'INVALID_REQUEST'));
     return;

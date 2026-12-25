@@ -5,11 +5,13 @@ import { SystemSetting } from '../../models';
 export interface PaymentMethodSettings {
   smartCardWallet: boolean;
   vietqrSepay: boolean;
+  cash: boolean;
 }
 
 const DEFAULT_PAYMENT_METHODS: PaymentMethodSettings = {
   smartCardWallet: true,
   vietqrSepay: true,
+  cash: true,
 };
 
 export async function getPaymentMethodSettingsData(): Promise<PaymentMethodSettings> {
@@ -21,6 +23,7 @@ export async function getPaymentMethodSettingsData(): Promise<PaymentMethodSetti
   return {
     smartCardWallet: val.smartCardWallet !== false,
     vietqrSepay: val.vietqrSepay !== false,
+    cash: val.cash !== false,
   };
 }
 
@@ -40,9 +43,10 @@ export async function handleUpdatePaymentMethodSettings(
       body.smartCardWallet !== undefined ? Boolean(body.smartCardWallet) : current.smartCardWallet,
     vietqrSepay:
       body.vietqrSepay !== undefined ? Boolean(body.vietqrSepay) : current.vietqrSepay,
+    cash: body.cash !== undefined ? Boolean(body.cash) : current.cash,
   };
 
-  if (!next.smartCardWallet && !next.vietqrSepay) {
+  if (!next.smartCardWallet && !next.vietqrSepay && !next.cash) {
     throw new AppError(
       'Phải bật ít nhất một phương thức thanh toán.',
       400,

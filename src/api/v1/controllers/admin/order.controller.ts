@@ -1,4 +1,5 @@
 export {
+  confirmCashOrder,
   createOrder,
   getOrderById,
   listOrders,

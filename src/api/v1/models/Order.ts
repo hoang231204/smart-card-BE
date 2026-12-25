@@ -11,7 +11,7 @@ import { Student } from './Student';
 import { User } from './User';
 
 export type OrderStatus = 'PENDING' | 'PAID' | 'FAILED' | 'CANCELLED';
-export type OrderPaymentMethod = 'SMART_CARD_WALLET' | 'VIETQR_SEPAY';
+export type OrderPaymentMethod = 'SMART_CARD_WALLET' | 'VIETQR_SEPAY' | 'CASH';
 
 export class Order extends Model<
   InferAttributes<Order>,

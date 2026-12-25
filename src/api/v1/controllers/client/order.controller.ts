@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import { Op, WhereOptions } from 'sequelize';
 import { env } from '../../../../config/env';
 import { AppError } from '../../middlewares/errorHandler';
-import { Order, Product, Student } from '../../models';
+import { AuditLog, Order, Product, Student } from '../../models';
 import { OrderPaymentMethod } from '../../models/Order';
 import { getDataInPageAndFields, getPayload } from '../../utils/queryPagination';
 import {
@@ -185,7 +185,11 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
 
   const methodSettings = await getPaymentMethodSettingsData();
   const requestedMethod: OrderPaymentMethod =
-    body.paymentMethod === 'VIETQR_SEPAY' ? 'VIETQR_SEPAY' : 'SMART_CARD_WALLET';
+    body.paymentMethod === 'VIETQR_SEPAY'
+      ? 'VIETQR_SEPAY'
+      : body.paymentMethod === 'CASH'
+        ? 'CASH'
+        : 'SMART_CARD_WALLET';
 
   if (requestedMethod === 'SMART_CARD_WALLET' && !methodSettings.smartCardWallet) {
     throw new AppError(
@@ -197,6 +201,13 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
   if (requestedMethod === 'VIETQR_SEPAY' && !methodSettings.vietqrSepay) {
     throw new AppError(
       'Phương thức thanh toán trực tiếp VietQR (SePay) đang bị tắt trong Cấu hình.',
+      400,
+      'PAYMENT_METHOD_DISABLED'
+    );
+  }
+  if (requestedMethod === 'CASH' && !methodSettings.cash) {
+    throw new AppError(
+      'Phương thức thanh toán tiền mặt đang bị tắt trong Cấu hình.',
       400,
       'PAYMENT_METHOD_DISABLED'
     );
@@ -263,7 +274,11 @@ export async function updateOrderPaymentMethod(req: Request, res: Response): Pro
   }
 
   const { paymentMethod } = (req.body ?? {}) as { paymentMethod?: OrderPaymentMethod };
-  if (paymentMethod !== 'SMART_CARD_WALLET' && paymentMethod !== 'VIETQR_SEPAY') {
+  if (
+    paymentMethod !== 'SMART_CARD_WALLET' &&
+    paymentMethod !== 'VIETQR_SEPAY' &&
+    paymentMethod !== 'CASH'
+  ) {
     throw new AppError('Phương thức thanh toán không hợp lệ.', 400, 'INVALID_REQUEST');
   }
 
@@ -278,6 +293,13 @@ export async function updateOrderPaymentMethod(req: Request, res: Response): Pro
   if (paymentMethod === 'VIETQR_SEPAY' && !methodSettings.vietqrSepay) {
     throw new AppError(
       'Phương thức thanh toán trực tiếp VietQR (SePay) đang bị tắt trong Cấu hình.',
+      400,
+      'PAYMENT_METHOD_DISABLED'
+    );
+  }
+  if (paymentMethod === 'CASH' && !methodSettings.cash) {
+    throw new AppError(
+      'Phương thức thanh toán tiền mặt đang bị tắt trong Cấu hình.',
       400,
       'PAYMENT_METHOD_DISABLED'
     );
@@ -313,9 +335,65 @@ export async function updateOrderPaymentMethod(req: Request, res: Response): Pro
     });
   } else {
     await order.update({
-      paymentMethod: 'SMART_CARD_WALLET',
+      paymentMethod,
     });
   }
+
+  const nameMap = await buildStudentNameMap([order.studentId]);
+  res.status(200).json({
+    success: true,
+    data: serializeOrder(order, nameMap),
+  });
+}
+
+export async function confirmCashOrder(req: Request, res: Response): Promise<void> {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new AppError('Invalid order id', 400, 'INVALID_REQUEST');
+  }
+
+  const order = await Order.findByPk(id);
+  if (!order) {
+    throw new AppError(`Order not found: ${id}`, 404, 'ORDER_NOT_FOUND');
+  }
+  if (order.status !== 'PENDING') {
+    throw new AppError(
+      'Đơn hàng này không ở trạng thái chờ thanh toán.',
+      409,
+      'ORDER_NOT_PENDING'
+    );
+  }
+  if (order.paymentMethod !== 'CASH') {
+    throw new AppError(
+      'Chỉ đơn hàng thanh toán bằng tiền mặt mới có thể xác nhận thủ công.',
+      400,
+      'INVALID_PAYMENT_METHOD'
+    );
+  }
+
+  await order.update({
+    status: 'PAID',
+    paidAt: new Date(),
+  });
+
+  await AuditLog.create({
+    actorUserId: req.user?.userId ?? null,
+    actorUsername: req.user?.username ?? 'staff',
+    actorRole: req.user?.role ?? null,
+    action: 'ORDER_CASH_PAID',
+    severity: 'INFO',
+    studentId: order.studentId,
+    cardId: null,
+    result: 'SUCCESS',
+    correlationId: null,
+    ipAddr: req.ip ?? null,
+    description: `Xác nhận thu tiền mặt đơn hàng ${order.orderCode} (${order.totalAmount} VND)`,
+    metadata: {
+      orderId: Number(order.id),
+      orderCode: order.orderCode,
+      amount: Number(order.totalAmount),
+    },
+  }).catch(() => {});
 
   const nameMap = await buildStudentNameMap([order.studentId]);
   res.status(200).json({
