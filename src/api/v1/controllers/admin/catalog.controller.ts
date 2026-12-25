@@ -12,12 +12,6 @@ function parsePositiveId(raw: string, label: string): number {
   return id;
 }
 
-function assertCatalogWriteAccess(req: Request): void {
-  if (!req.user || (req.user.role !== 'ADMIN' && req.user.role !== 'OPERATOR')) {
-    throw new AppError('Bạn không có quyền quản lý danh mục / sản phẩm.', 403, 'FORBIDDEN');
-  }
-}
-
 // ============================================================
 // PRODUCT CATEGORIES (Parent-Child Hierarchy)
 // ============================================================
@@ -67,7 +61,6 @@ export async function handleListProductCategories(req: Request, res: Response): 
 }
 
 export async function handleCreateProductCategory(req: Request, res: Response): Promise<void> {
-  assertCatalogWriteAccess(req);
   const { name, parentId, status } = (req.body ?? {}) as {
     name?: string;
     parentId?: number | string | null;
@@ -107,7 +100,6 @@ export async function handleCreateProductCategory(req: Request, res: Response): 
 }
 
 export async function handleUpdateProductCategory(req: Request, res: Response): Promise<void> {
-  assertCatalogWriteAccess(req);
   const id = parsePositiveId(String(req.params.id), 'category id');
   const category = await ProductCategory.findByPk(id);
   if (!category) {
@@ -177,7 +169,6 @@ export async function handleUpdateProductCategory(req: Request, res: Response): 
 }
 
 export async function handleDeleteProductCategory(req: Request, res: Response): Promise<void> {
-  assertCatalogWriteAccess(req);
   const id = parsePositiveId(String(req.params.id), 'category id');
   const category = await ProductCategory.findByPk(id);
   if (!category) {
@@ -260,7 +251,6 @@ export async function handleListProducts(req: Request, res: Response): Promise<v
 }
 
 export async function handleCreateProduct(req: Request, res: Response): Promise<void> {
-  assertCatalogWriteAccess(req);
   const { categoryId, name, price, status } = (req.body ?? {}) as {
     categoryId?: number | string;
     name?: string;
@@ -306,7 +296,6 @@ export async function handleCreateProduct(req: Request, res: Response): Promise<
 }
 
 export async function handleUpdateProduct(req: Request, res: Response): Promise<void> {
-  assertCatalogWriteAccess(req);
   const id = parsePositiveId(String(req.params.id), 'product id');
   const product = await Product.findByPk(id);
   if (!product) {
@@ -363,7 +352,6 @@ export async function handleUpdateProduct(req: Request, res: Response): Promise<
 }
 
 export async function handleDeleteProduct(req: Request, res: Response): Promise<void> {
-  assertCatalogWriteAccess(req);
   const id = parsePositiveId(String(req.params.id), 'product id');
   const product = await Product.findByPk(id);
   if (!product) {

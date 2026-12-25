@@ -33,10 +33,6 @@ export async function handleUpdatePaymentMethodSettings(
   req: Request,
   res: Response
 ): Promise<void> {
-  if (!req.user || req.user.role !== 'ADMIN') {
-    throw new AppError('Chỉ quản trị viên (ADMIN) mới có quyền thay đổi cấu hình hệ thống.', 403, 'FORBIDDEN');
-  }
-
   const body = (req.body ?? {}) as Partial<PaymentMethodSettings>;
   const current = await getPaymentMethodSettingsData();
   const next: PaymentMethodSettings = {
@@ -55,16 +51,17 @@ export async function handleUpdatePaymentMethodSettings(
   }
 
   const existing = await SystemSetting.findByPk('payment_methods');
+  const updatedBy = req.user?.userId ?? null;
   if (existing) {
     await existing.update({
       settingValue: next as unknown as Record<string, unknown>,
-      updatedBy: req.user.userId,
+      updatedBy,
     });
   } else {
     await SystemSetting.create({
       settingKey: 'payment_methods',
       settingValue: next as unknown as Record<string, unknown>,
-      updatedBy: req.user.userId,
+      updatedBy,
     });
   }
 
