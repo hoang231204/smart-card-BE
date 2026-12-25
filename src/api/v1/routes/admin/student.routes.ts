@@ -4,6 +4,7 @@ import {
   deleteStudent,
   getStudentProfile,
   listStudents,
+  resetStudentPassword,
   updateStudent,
   updateStudentStatus,
 } from '../../controllers/admin/student.controller';
@@ -27,6 +28,11 @@ router.patch(
   requirePermission('student_edit'),
   validateUpdateStudentStatus,
   updateStudentStatus
+);
+router.patch(
+  '/:studentId/password',
+  requirePermission('student_edit'),
+  resetStudentPassword
 );
 router.delete('/:studentId', requirePermission('student_delete'), deleteStudent);
 router.get('/:studentId/profile', requirePermission('student_view'), getStudentProfile);

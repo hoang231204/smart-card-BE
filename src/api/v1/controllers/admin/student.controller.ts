@@ -4,6 +4,7 @@ import { Op } from 'sequelize';
 import { AppError } from '../../middlewares/errorHandler';
 import {
   ApduLog,
+  AuditLog,
   Card,
   Faculty,
   Order,
@@ -455,5 +456,58 @@ export async function deleteStudent(req: Request, res: Response): Promise<void> 
   res.status(200).json({
     success: true,
     data: { deleted: true },
+  });
+}
+
+/**
+ * PATCH /api/v1/admin/students/:studentId/password
+ * Resets a student's app login password (ADMIN).
+ */
+export async function resetStudentPassword(req: Request, res: Response): Promise<void> {
+  const studentId = String(req.params.studentId).trim();
+  const { newPassword } = (req.body ?? {}) as { newPassword?: unknown };
+
+  if (typeof newPassword !== 'string' || newPassword.trim().length < 6 || newPassword.trim().length > 100) {
+    throw new AppError('Mật khẩu mới phải từ 6 đến 100 ký tự.', 400, 'INVALID_REQUEST');
+  }
+
+  const student = await Student.findByPk(studentId);
+  if (!student) {
+    throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+
+  const user = await User.findByPk(student.userId);
+  if (!user) {
+    throw new AppError(`Tài khoản đăng nhập của sinh viên ${studentId} không tồn tại.`, 404, 'USER_NOT_FOUND');
+  }
+
+  const passwordHash = await bcrypt.hash(newPassword.trim(), 10);
+  await user.update({ passwordHash });
+
+  await AuditLog.create({
+    actorUserId: req.user?.userId ?? null,
+    actorUsername: req.user?.username ?? 'admin',
+    actorRole: req.user?.role ?? null,
+    action: 'ADMIN_STUDENT_PASSWORD_RESET',
+    severity: 'MEDIUM',
+    studentId: student.studentId,
+    cardId: null,
+    result: 'SUCCESS',
+    correlationId: null,
+    ipAddr: req.ip ?? null,
+    description: `Admin đặt lại mật khẩu đăng nhập app cho sinh viên ${student.studentId}`,
+    metadata: {
+      studentId: student.studentId,
+      userId: Number(user.id),
+      username: user.username,
+    },
+  }).catch(() => {});
+
+  res.status(200).json({
+    success: true,
+    data: {
+      studentId: student.studentId,
+      username: user.username,
+    },
   });
 }
