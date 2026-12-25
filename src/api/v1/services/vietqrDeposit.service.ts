@@ -6,6 +6,7 @@ import { AppError } from '../middlewares/errorHandler';
 import {
   Card,
   LedgerEntry,
+  Order,
   sequelize,
   Student,
   Transaction,
@@ -15,6 +16,7 @@ import {
 import {
   buildVietqrImageUrl,
   buildVietqrTransferContent,
+  extractOrderVietqrRef,
   extractVietqrTxnRef,
   generateVietqrTxnRef,
 } from '../utils/vietqr.util';
@@ -295,21 +297,95 @@ export async function handleSepayWebhook(payload: SepayWebhookPayload): Promise<
     }
   }
 
-  // 3. Extract our SCYYMMDDXXXXXX reference from code/content/description
+  // 3. Extract our SCYYMMDDXXXXXX (wallet top-up) OR TTYYMMDDXXXXXX (direct order payment) reference
   const txnRef = extractVietqrTxnRef(payload.code, payload.content, payload.description);
-  if (!txnRef) {
+  const orderRef = txnRef
+    ? null
+    : extractOrderVietqrRef(payload.code, payload.content, payload.description);
+
+  if (!txnRef && !orderRef) {
     return { handled: false, reason: 'TXN_REF_NOT_FOUND_IN_CONTENT' };
   }
 
   const paidAmount = Math.round(Number(payload.transferAmount ?? 0));
   if (!Number.isFinite(paidAmount) || paidAmount <= 0) {
-    return { handled: false, reason: 'INVALID_TRANSFER_AMOUNT', txnRef };
+    return { handled: false, reason: 'INVALID_TRANSFER_AMOUNT', txnRef: txnRef ?? orderRef ?? undefined };
   }
 
   const parsedPaidAt =
     typeof payload.transactionDate === 'string' && !Number.isNaN(Date.parse(payload.transactionDate))
       ? new Date(payload.transactionDate)
       : new Date();
+
+  // Direct Order Payment via VietQR + SePay (prefix TT...)
+  if (orderRef) {
+    if (sepayTxId) {
+      const existingOrderBySepay = await Order.findOne({ where: { sepayTxId } });
+      if (existingOrderBySepay) {
+        return {
+          handled: false,
+          reason: 'DUPLICATE_SEPAY_TX_ID',
+          txnRef: orderRef,
+        };
+      }
+    }
+
+    const orderResult = await sequelize.transaction(async (t) => {
+      const lockedOrder = await Order.findOne({
+        where: { vietqrRef: orderRef },
+        lock: SequelizeTx.LOCK.UPDATE,
+        transaction: t,
+      });
+      if (!lockedOrder) {
+        return { outcome: 'NOT_FOUND' as const };
+      }
+      if (lockedOrder.status !== 'PENDING') {
+        return { outcome: 'ALREADY_CONFIRMED' as const, orderCode: lockedOrder.orderCode };
+      }
+      if (paidAmount < Number(lockedOrder.totalAmount)) {
+        return { outcome: 'AMOUNT_INSUFFICIENT' as const, orderCode: lockedOrder.orderCode };
+      }
+
+      await lockedOrder.update(
+        {
+          status: 'PAID',
+          sepayTxId,
+          paidAt: parsedPaidAt,
+        },
+        { transaction: t }
+      );
+
+      return {
+        outcome: 'CONFIRMED' as const,
+        orderCode: lockedOrder.orderCode,
+        studentId: lockedOrder.studentId,
+        amount: Number(lockedOrder.totalAmount),
+      };
+    });
+
+    if (orderResult.outcome === 'CONFIRMED') {
+      void recordAuditEvent({
+        action: 'ORDER_VIETQR_PAID',
+        severity: 'INFO',
+        studentId: orderResult.studentId ?? null,
+        description: `Thanh toán trực tiếp VietQR (SePay) thành công cho đơn ${orderResult.orderCode} (${orderResult.amount.toLocaleString('vi-VN')} VND).`,
+        metadata: {
+          orderRef,
+          orderCode: orderResult.orderCode,
+          sepayTxId,
+          paidAmount,
+          bankGateway: payload.gateway ?? null,
+        },
+      });
+      return { handled: true, reason: 'ORDER_CONFIRMED', txnRef: orderRef };
+    }
+
+    return { handled: false, reason: orderResult.outcome, txnRef: orderRef };
+  }
+
+  if (!txnRef) {
+    return { handled: false, reason: 'TXN_REF_NOT_FOUND_IN_CONTENT' };
+  }
 
   const result = await settleVietqrDepositAtomically({
     txnRef,

@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildOrderVietqrTransferContent,
   buildVietqrImageUrl,
   buildVietqrTransferContent,
+  extractOrderVietqrRef,
   extractVietqrTxnRef,
+  generateOrderVietqrRef,
   generateVietqrTxnRef,
   verifySepayAuthorization,
 } from '../src/api/v1/utils/vietqr.util';
@@ -50,4 +53,13 @@ test('verifySepayAuthorization validates Apikey header safely', () => {
   assert.equal(verifySepayAuthorization('Apikey wrong-key', 'my-secret-key-123'), false);
   assert.equal(verifySepayAuthorization(undefined, 'my-secret-key-123'), false);
   assert.equal(verifySepayAuthorization('Apikey my-secret-key-123', ''), false);
+});
+
+test('generateOrderVietqrRef and extractOrderVietqrRef handle TT direct order payments', () => {
+  const ref = generateOrderVietqrRef(new Date('2026-12-25T05:00:00.000Z'));
+  assert.match(ref, /^TT261225[0-9A-F]{6}$/);
+  assert.equal(buildOrderVietqrTransferContent(ref), `TT ${ref}`);
+  assert.equal(extractOrderVietqrRef(`TT ${ref}`), ref);
+  assert.equal(extractOrderVietqrRef(`MBVCB.9988.${ref.toLowerCase()}.CT`), ref);
+  assert.equal(extractOrderVietqrRef('NAP SC261225A1B2C3'), null);
 });

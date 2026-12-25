@@ -1,8 +1,16 @@
 import { Request, Response } from 'express';
 import { Op, WhereOptions } from 'sequelize';
+import { env } from '../../../../config/env';
 import { AppError } from '../../middlewares/errorHandler';
-import { Order, Student } from '../../models';
+import { Order, Product, Student } from '../../models';
+import { OrderPaymentMethod } from '../../models/Order';
 import { getDataInPageAndFields, getPayload } from '../../utils/queryPagination';
+import {
+  buildOrderVietqrTransferContent,
+  buildVietqrImageUrl,
+  generateOrderVietqrRef,
+} from '../../utils/vietqr.util';
+import { getPaymentMethodSettingsData } from '../admin/settings.controller';
 import { safeDecryptProfile } from './student.controller';
 
 const ORDER_LIST_SCHEMA = {
@@ -20,6 +28,7 @@ const ORDER_LIST_SCHEMA = {
 function serializeOrder(order: Order, studentNameMap?: Map<string, string>) {
   const key = order.studentId?.trim().toUpperCase();
   const studentName = key ? (studentNameMap?.get(key) ?? null) : null;
+  const paymentMethod = (order.paymentMethod ?? 'SMART_CARD_WALLET') as OrderPaymentMethod;
   return {
     id: Number(order.id),
     orderCode: order.orderCode,
@@ -29,9 +38,47 @@ function serializeOrder(order: Order, studentNameMap?: Map<string, string>) {
     totalAmount: Number(order.totalAmount),
     description: order.description ?? null,
     status: order.status,
+    paymentMethod,
+    productId: order.productId !== null && order.productId !== undefined ? Number(order.productId) : null,
+    quantity: Number(order.quantity ?? 1),
+    vietqrRef: order.vietqrRef ?? null,
+    vietqrTransferContent: order.vietqrTransferContent ?? null,
+    vietqrUrl: order.vietqrUrl ?? null,
+    vietqrBankId: paymentMethod === 'VIETQR_SEPAY' ? (env.vietqr.bankId || null) : null,
+    vietqrAccountNo: paymentMethod === 'VIETQR_SEPAY' ? (env.vietqr.accountNo || null) : null,
+    vietqrAccountName:
+      paymentMethod === 'VIETQR_SEPAY'
+        ? (env.vietqr.accountName || env.vietqr.accountNo || null)
+        : null,
+    paidAt: order.paidAt ?? null,
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
   };
+}
+
+function buildOrderVietqrFields(amount: number): {
+  vietqrRef: string;
+  vietqrTransferContent: string;
+  vietqrUrl: string;
+} {
+  if (!env.vietqr.bankId || !env.vietqr.accountNo) {
+    throw new AppError(
+      'VietQR chưa được cấu hình (thiếu VIETQR_BANK_ID hoặc VIETQR_ACCOUNT_NO trong .env).',
+      500,
+      'VIETQR_NOT_CONFIGURED'
+    );
+  }
+  const vietqrRef = generateOrderVietqrRef();
+  const vietqrTransferContent = buildOrderVietqrTransferContent(vietqrRef);
+  const vietqrUrl = buildVietqrImageUrl({
+    bankId: env.vietqr.bankId,
+    accountNo: env.vietqr.accountNo,
+    accountName: env.vietqr.accountName,
+    template: env.vietqr.template,
+    amount,
+    transferContent: vietqrTransferContent,
+  });
+  return { vietqrRef, vietqrTransferContent, vietqrUrl };
 }
 
 async function buildStudentNameMap(studentIds: Array<string | null | undefined>): Promise<Map<string, string>> {
@@ -130,10 +177,50 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
     studentId?: string | null;
     amount?: number;
     totalAmount?: number;
+    productId?: number | string | null;
+    quantity?: number | string;
+    paymentMethod?: OrderPaymentMethod;
     description?: string | null;
   };
 
-  const resolvedAmount = Number(body.totalAmount ?? body.amount);
+  const methodSettings = await getPaymentMethodSettingsData();
+  const requestedMethod: OrderPaymentMethod =
+    body.paymentMethod === 'VIETQR_SEPAY' ? 'VIETQR_SEPAY' : 'SMART_CARD_WALLET';
+
+  if (requestedMethod === 'SMART_CARD_WALLET' && !methodSettings.smartCardWallet) {
+    throw new AppError(
+      'Phương thức thanh toán qua Ví thẻ sinh viên đang bị tắt trong Cấu hình.',
+      400,
+      'PAYMENT_METHOD_DISABLED'
+    );
+  }
+  if (requestedMethod === 'VIETQR_SEPAY' && !methodSettings.vietqrSepay) {
+    throw new AppError(
+      'Phương thức thanh toán trực tiếp VietQR (SePay) đang bị tắt trong Cấu hình.',
+      400,
+      'PAYMENT_METHOD_DISABLED'
+    );
+  }
+
+  let resolvedProductId: number | null = null;
+  const resolvedQuantity = Math.max(1, Number.parseInt(String(body.quantity ?? 1), 10) || 1);
+  let resolvedAmount = Number(body.totalAmount ?? body.amount);
+  let description = body.description ? body.description.trim().slice(0, 255) : null;
+
+  if (body.productId !== undefined && body.productId !== null && String(body.productId).trim() !== '') {
+    const pid = Number(body.productId);
+    const product = await Product.findByPk(pid);
+    if (!product) {
+      throw new AppError('Sản phẩm được chọn không tồn tại.', 404, 'PRODUCT_NOT_FOUND');
+    }
+    resolvedProductId = Number(product.id);
+    resolvedAmount = Number(product.price) * resolvedQuantity;
+    description =
+      resolvedQuantity > 1
+        ? `${product.name} x${resolvedQuantity}`.slice(0, 255)
+        : product.name.slice(0, 255);
+  }
+
   if (!Number.isInteger(resolvedAmount) || resolvedAmount < 1) {
     throw new AppError('amount (or totalAmount) must be a positive integer', 400, 'INVALID_REQUEST');
   }
@@ -142,8 +229,10 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
     req.user?.role === 'STUDENT'
       ? (req.user.studentId ?? null)
       : (body.studentId?.trim() || null);
-  const description = body.description ? body.description.trim().slice(0, 255) : null;
   const orderCode = `ORD-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+  const vietqrFields =
+    requestedMethod === 'VIETQR_SEPAY' ? buildOrderVietqrFields(resolvedAmount) : null;
 
   const order = await Order.create({
     orderCode,
@@ -152,10 +241,84 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
     totalAmount: resolvedAmount,
     description,
     status: 'PENDING',
+    paymentMethod: requestedMethod,
+    productId: resolvedProductId,
+    quantity: resolvedQuantity,
+    vietqrRef: vietqrFields?.vietqrRef ?? null,
+    vietqrTransferContent: vietqrFields?.vietqrTransferContent ?? null,
+    vietqrUrl: vietqrFields?.vietqrUrl ?? null,
   });
 
   const nameMap = await buildStudentNameMap([order.studentId]);
   res.status(201).json({
+    success: true,
+    data: serializeOrder(order, nameMap),
+  });
+}
+
+export async function updateOrderPaymentMethod(req: Request, res: Response): Promise<void> {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new AppError('Invalid order id', 400, 'INVALID_REQUEST');
+  }
+
+  const { paymentMethod } = (req.body ?? {}) as { paymentMethod?: OrderPaymentMethod };
+  if (paymentMethod !== 'SMART_CARD_WALLET' && paymentMethod !== 'VIETQR_SEPAY') {
+    throw new AppError('Phương thức thanh toán không hợp lệ.', 400, 'INVALID_REQUEST');
+  }
+
+  const methodSettings = await getPaymentMethodSettingsData();
+  if (paymentMethod === 'SMART_CARD_WALLET' && !methodSettings.smartCardWallet) {
+    throw new AppError(
+      'Phương thức thanh toán qua Ví thẻ sinh viên đang bị tắt trong Cấu hình.',
+      400,
+      'PAYMENT_METHOD_DISABLED'
+    );
+  }
+  if (paymentMethod === 'VIETQR_SEPAY' && !methodSettings.vietqrSepay) {
+    throw new AppError(
+      'Phương thức thanh toán trực tiếp VietQR (SePay) đang bị tắt trong Cấu hình.',
+      400,
+      'PAYMENT_METHOD_DISABLED'
+    );
+  }
+
+  const order = await Order.findByPk(id);
+  if (!order) {
+    throw new AppError(`Order not found: ${id}`, 404, 'ORDER_NOT_FOUND');
+  }
+  if (order.status !== 'PENDING') {
+    throw new AppError(
+      'Chỉ có thể đổi phương thức thanh toán khi đơn hàng đang chờ thanh toán.',
+      409,
+      'ORDER_NOT_PENDING'
+    );
+  }
+
+  if (paymentMethod === 'VIETQR_SEPAY') {
+    const vietqrFields =
+      order.vietqrRef && order.vietqrUrl
+        ? {
+            vietqrRef: order.vietqrRef,
+            vietqrTransferContent: order.vietqrTransferContent,
+            vietqrUrl: order.vietqrUrl,
+          }
+        : buildOrderVietqrFields(Number(order.totalAmount));
+
+    await order.update({
+      paymentMethod: 'VIETQR_SEPAY',
+      vietqrRef: vietqrFields.vietqrRef,
+      vietqrTransferContent: vietqrFields.vietqrTransferContent,
+      vietqrUrl: vietqrFields.vietqrUrl,
+    });
+  } else {
+    await order.update({
+      paymentMethod: 'SMART_CARD_WALLET',
+    });
+  }
+
+  const nameMap = await buildStudentNameMap([order.studentId]);
+  res.status(200).json({
     success: true,
     data: serializeOrder(order, nameMap),
   });

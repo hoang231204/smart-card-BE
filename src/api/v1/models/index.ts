@@ -12,10 +12,13 @@ import { LedgerEntry } from './LedgerEntry';
 import { Major } from './Major';
 import { Order } from './Order';
 import { PaymentChallenge } from './PaymentChallenge';
+import { Product } from './Product';
+import { ProductCategory } from './ProductCategory';
 import { Role } from './Role';
 import { Room } from './Room';
 import { Student } from './Student';
 import { StudentClass } from './StudentClass';
+import { SystemSetting } from './SystemSetting';
 import { Teacher } from './Teacher';
 import { Transaction } from './Transaction';
 import { User } from './User';
@@ -98,6 +101,26 @@ function setupAssociations(): void {
   Major.hasMany(StudentClass, { foreignKey: 'majorId', as: 'classes', onDelete: 'CASCADE' });
   StudentClass.belongsTo(Major, { foreignKey: 'majorId', as: 'major' });
 
+  // ProductCategory (parent-child) -> Product
+  ProductCategory.hasMany(ProductCategory, {
+    foreignKey: 'parentId',
+    as: 'children',
+    onDelete: 'SET NULL',
+  });
+  ProductCategory.belongsTo(ProductCategory, {
+    foreignKey: 'parentId',
+    as: 'parent',
+  });
+  ProductCategory.hasMany(Product, {
+    foreignKey: 'categoryId',
+    as: 'products',
+    onDelete: 'RESTRICT',
+  });
+  Product.belongsTo(ProductCategory, {
+    foreignKey: 'categoryId',
+    as: 'category',
+  });
+
   User.hasMany(Classroom, { foreignKey: 'teacherId', as: 'classrooms', onDelete: 'RESTRICT' });
   Classroom.belongsTo(User, { foreignKey: 'teacherId', as: 'teacher' });
 
@@ -156,4 +179,7 @@ export {
   Faculty,
   Major,
   StudentClass,
+  ProductCategory,
+  Product,
+  SystemSetting,
 };

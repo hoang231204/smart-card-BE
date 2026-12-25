@@ -1,1 +1,6 @@
-export { createOrder, getOrderById, listOrders } from '../client/order.controller';
+export {
+  createOrder,
+  getOrderById,
+  listOrders,
+  updateOrderPaymentMethod,
+} from '../client/order.controller';
