@@ -127,12 +127,20 @@ export async function listOrders(req: Request, res: Response): Promise<void> {
     });
   }
 
-  const fromDate = typeof req.query.fromDate === 'string' ? req.query.fromDate : undefined;
-  const toDate = typeof req.query.toDate === 'string' ? req.query.toDate : undefined;
+  const fromDate = typeof req.query.fromDate === 'string' ? req.query.fromDate.trim() : undefined;
+  const toDate = typeof req.query.toDate === 'string' ? req.query.toDate.trim() : undefined;
   if (fromDate || toDate) {
     const dateCond: Record<symbol, Date> = {};
-    if (fromDate) dateCond[Op.gte] = new Date(fromDate);
-    if (toDate) dateCond[Op.lte] = new Date(toDate);
+    if (fromDate) {
+      dateCond[Op.gte] = /^\d{4}-\d{2}-\d{2}$/.test(fromDate)
+        ? new Date(`${fromDate}T00:00:00.000+07:00`)
+        : new Date(fromDate);
+    }
+    if (toDate) {
+      dateCond[Op.lte] = /^\d{4}-\d{2}-\d{2}$/.test(toDate)
+        ? new Date(`${toDate}T23:59:59.999+07:00`)
+        : new Date(toDate);
+    }
     extraFilters.push({ createdAt: dateCond });
   }
 

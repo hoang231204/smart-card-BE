@@ -39,6 +39,7 @@ function resolveAdminAuditAction(method: string, path: string): { action: string
   }
   if (p.startsWith('/students')) {
     if (m === 'POST') return { action: 'ADMIN_STUDENT_CREATE', label: 'Tạo sinh viên' };
+    if (p.endsWith('/password')) return { action: 'ADMIN_STUDENT_PASSWORD_RESET', label: 'Đổi mật khẩu sinh viên' };
     if (p.endsWith('/status')) return { action: 'ADMIN_STUDENT_STATUS', label: 'Đổi trạng thái sinh viên' };
     if (m === 'PUT' || m === 'PATCH') return { action: 'ADMIN_STUDENT_UPDATE', label: 'Cập nhật sinh viên' };
     if (m === 'DELETE') return { action: 'ADMIN_STUDENT_DELETE', label: 'Xóa sinh viên' };
@@ -92,7 +93,22 @@ function resolveAdminAuditAction(method: string, path: string): { action: string
     if (m === 'POST') return { action: 'TEACHER_CLASS_CREATE', label: 'Tạo lớp học' };
     if (m === 'DELETE') return { action: 'TEACHER_CLASS_DELETE', label: 'Xóa lớp học' };
   }
+  if (p.startsWith('/product-categories')) {
+    if (m === 'POST') return { action: 'ADMIN_PRODUCT_CATEGORY_CREATE', label: 'Thêm danh mục sản phẩm' };
+    if (m === 'PUT' || m === 'PATCH') return { action: 'ADMIN_PRODUCT_CATEGORY_UPDATE', label: 'Cập nhật danh mục sản phẩm' };
+    if (m === 'DELETE') return { action: 'ADMIN_PRODUCT_CATEGORY_DELETE', label: 'Xóa danh mục sản phẩm' };
+  }
+  if (p.startsWith('/products')) {
+    if (m === 'POST') return { action: 'ADMIN_PRODUCT_CREATE', label: 'Thêm sản phẩm' };
+    if (m === 'PUT' || m === 'PATCH') return { action: 'ADMIN_PRODUCT_UPDATE', label: 'Cập nhật sản phẩm' };
+    if (m === 'DELETE') return { action: 'ADMIN_PRODUCT_DELETE', label: 'Xóa sản phẩm' };
+  }
+  if (p.startsWith('/settings')) {
+    return { action: 'ADMIN_SETTINGS_UPDATE', label: 'Cập nhật cấu hình hệ thống' };
+  }
   if (p.startsWith('/orders')) {
+    if (p.endsWith('/confirm-cash')) return { action: 'ADMIN_ORDER_CONFIRM_CASH', label: 'Xác nhận thu tiền mặt' };
+    if (p.endsWith('/payment-method')) return { action: 'ADMIN_ORDER_PAYMENT_METHOD', label: 'Đổi phương thức thanh toán' };
     if (m === 'POST') return { action: 'ADMIN_ORDER_CREATE', label: 'Tạo đơn hàng' };
   }
   if (p.startsWith('/payments')) {
