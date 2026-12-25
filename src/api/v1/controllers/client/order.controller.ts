@@ -1,8 +1,9 @@
 import { Request, Response } from 'express';
 import { Op, WhereOptions } from 'sequelize';
 import { AppError } from '../../middlewares/errorHandler';
-import { Order } from '../../models';
+import { Order, Student } from '../../models';
 import { getDataInPageAndFields, getPayload } from '../../utils/queryPagination';
+import { safeDecryptProfile } from './student.controller';
 
 const ORDER_LIST_SCHEMA = {
   properties: {
@@ -16,18 +17,37 @@ const ORDER_LIST_SCHEMA = {
   allowedSortFields: ['id', 'orderCode', 'totalAmount', 'status', 'createdAt', 'updatedAt'],
 };
 
-function serializeOrder(order: Order) {
+function serializeOrder(order: Order, studentNameMap?: Map<string, string>) {
+  const key = order.studentId?.trim().toUpperCase();
+  const studentName = key ? (studentNameMap?.get(key) ?? null) : null;
   return {
     id: Number(order.id),
     orderCode: order.orderCode,
     staffId: Number(order.staffId),
     studentId: order.studentId,
+    studentName,
     totalAmount: Number(order.totalAmount),
     description: order.description ?? null,
     status: order.status,
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
   };
+}
+
+async function buildStudentNameMap(studentIds: Array<string | null | undefined>): Promise<Map<string, string>> {
+  const uniqueIds = Array.from(
+    new Set(studentIds.map((id) => id?.trim()).filter((id): id is string => Boolean(id)))
+  );
+  if (uniqueIds.length === 0) return new Map();
+  const students = await Student.findAll({
+    where: { studentId: { [Op.in]: uniqueIds } },
+  });
+  const map = new Map<string, string>();
+  for (const s of students) {
+    const profile = safeDecryptProfile(s);
+    map.set(s.studentId.trim().toUpperCase(), profile.fullName || s.studentId);
+  }
+  return map;
 }
 
 /**
@@ -81,11 +101,26 @@ export async function listOrders(req: Request, res: Response): Promise<void> {
     modelName: 'orders',
     payload,
     requestQuery: req.query as Record<string, unknown>,
-    toDictFunc: serializeOrder,
+    toDictFunc: (o: Order) => serializeOrder(o),
     additionFilter,
     extraSort: req.query.sort ? undefined : ['-createdAt'],
     allowedSortFields: ORDER_LIST_SCHEMA.allowedSortFields,
   });
+
+  const retObj = ret as Record<string, unknown>;
+  const rawList = Array.isArray(retObj.orders)
+    ? retObj.orders
+    : Array.isArray(retObj.data)
+      ? retObj.data
+      : [];
+  const orderItems = rawList as Array<{ studentId?: string | null; studentName?: string | null }>;
+  const nameMap = await buildStudentNameMap(orderItems.map((o) => o.studentId));
+  for (const item of orderItems) {
+    const key = item.studentId?.trim().toUpperCase();
+    if (key) {
+      item.studentName = nameMap.get(key) ?? null;
+    }
+  }
 
   res.status(200).json(ret);
 }
@@ -119,9 +154,10 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
     status: 'PENDING',
   });
 
+  const nameMap = await buildStudentNameMap([order.studentId]);
   res.status(201).json({
     success: true,
-    data: serializeOrder(order),
+    data: serializeOrder(order, nameMap),
   });
 }
 
@@ -141,5 +177,6 @@ export async function getOrderById(req: Request, res: Response): Promise<void> {
     throw new AppError('Forbidden', 403, 'FORBIDDEN');
   }
 
-  res.status(200).json({ success: true, data: serializeOrder(order) });
+  const nameMap = await buildStudentNameMap([order.studentId]);
+  res.status(200).json({ success: true, data: serializeOrder(order, nameMap) });
 }
