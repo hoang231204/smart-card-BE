@@ -187,6 +187,7 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
     totalAmount?: number;
     productId?: number | string | null;
     quantity?: number | string;
+    items?: Array<{ productId: number | string; quantity: number | string }>;
     paymentMethod?: OrderPaymentMethod;
     description?: string | null;
   };
@@ -222,11 +223,46 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
   }
 
   let resolvedProductId: number | null = null;
-  const resolvedQuantity = Math.max(1, Number.parseInt(String(body.quantity ?? 1), 10) || 1);
+  let resolvedQuantity = Math.max(1, Number.parseInt(String(body.quantity ?? 1), 10) || 1);
   let resolvedAmount = Number(body.totalAmount ?? body.amount);
   let description = body.description ? body.description.trim().slice(0, 255) : null;
 
-  if (body.productId !== undefined && body.productId !== null && String(body.productId).trim() !== '') {
+  if (Array.isArray(body.items) && body.items.length > 0) {
+    // Merge quantities by productId preserving insertion order
+    const qtyByProductId = new Map<number, number>();
+    for (const rawItem of body.items) {
+      const pid = Number(rawItem.productId);
+      const qty = Math.max(1, Number.parseInt(String(rawItem.quantity ?? 1), 10) || 1);
+      qtyByProductId.set(pid, (qtyByProductId.get(pid) ?? 0) + qty);
+    }
+
+    const uniqueIds = Array.from(qtyByProductId.keys());
+    const foundProducts = await Product.findAll({
+      where: { id: { [Op.in]: uniqueIds } },
+    });
+    const productById = new Map<number, Product>(
+      foundProducts.map((p) => [Number(p.id), p])
+    );
+
+    let sumAmount = 0;
+    let sumQuantity = 0;
+    const descParts: string[] = [];
+
+    for (const [pid, qty] of qtyByProductId.entries()) {
+      const product = productById.get(pid);
+      if (!product) {
+        throw new AppError(`Sản phẩm #${pid} không tồn tại.`, 404, 'PRODUCT_NOT_FOUND');
+      }
+      sumAmount += Number(product.price) * qty;
+      sumQuantity += qty;
+      descParts.push(qty > 1 ? `${product.name} x${qty}` : product.name);
+    }
+
+    resolvedProductId = uniqueIds.length === 1 ? uniqueIds[0] : null;
+    resolvedQuantity = sumQuantity;
+    resolvedAmount = sumAmount;
+    description = descParts.join(', ').slice(0, 255);
+  } else if (body.productId !== undefined && body.productId !== null && String(body.productId).trim() !== '') {
     const pid = Number(body.productId);
     const product = await Product.findByPk(pid);
     if (!product) {

@@ -4,20 +4,40 @@ import { AppError } from '../../middlewares/errorHandler';
 const MAX_ORDER_AMOUNT = 100_000_000;
 
 export function validateCreateOrder(req: Request, _res: Response, next: NextFunction): void {
-  const { amount, totalAmount, productId, quantity, paymentMethod, studentId, description } = (req.body ?? {}) as {
+  const { amount, totalAmount, productId, quantity, items, paymentMethod, studentId, description } = (req.body ?? {}) as {
     amount?: unknown;
     totalAmount?: unknown;
     productId?: unknown;
     quantity?: unknown;
+    items?: unknown;
     paymentMethod?: unknown;
     studentId?: unknown;
     description?: unknown;
   };
 
+  const hasItems = Array.isArray(items) && items.length > 0;
   const hasProductId =
     productId !== undefined && productId !== null && String(productId).trim() !== '';
 
-  if (hasProductId) {
+  if (hasItems) {
+    if (items.length > 50) {
+      next(new AppError('Một đơn hàng tối đa 50 dòng sản phẩm.', 400, 'INVALID_REQUEST'));
+      return;
+    }
+    for (const rawItem of items) {
+      const item = rawItem as { productId?: unknown; quantity?: unknown } | null;
+      const parsedPid = Number(item?.productId);
+      const parsedQty = Number(item?.quantity);
+      if (!Number.isInteger(parsedPid) || parsedPid <= 0) {
+        next(new AppError('Sản phẩm trong danh sách không hợp lệ.', 400, 'INVALID_REQUEST'));
+        return;
+      }
+      if (!Number.isInteger(parsedQty) || parsedQty < 1 || parsedQty > 999) {
+        next(new AppError('Số lượng mỗi sản phẩm phải là số nguyên từ 1 đến 999.', 400, 'INVALID_REQUEST'));
+        return;
+      }
+    }
+  } else if (hasProductId) {
     const parsedPid = Number(productId);
     if (!Number.isInteger(parsedPid) || parsedPid <= 0) {
       next(new AppError('Sản phẩm được chọn không hợp lệ.', 400, 'INVALID_REQUEST'));
