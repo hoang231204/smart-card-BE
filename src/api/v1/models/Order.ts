@@ -76,7 +76,7 @@ Order.init(
       defaultValue: 'PENDING',
     },
     paymentMethod: {
-      type: DataTypes.ENUM('SMART_CARD_WALLET', 'VIETQR_SEPAY'),
+      type: DataTypes.ENUM('SMART_CARD_WALLET', 'VIETQR_SEPAY', 'CASH'),
       allowNull: false,
       defaultValue: 'SMART_CARD_WALLET',
       field: 'payment_method',
