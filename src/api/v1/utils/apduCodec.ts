@@ -419,12 +419,22 @@ export function parseStatusWord(statusWordRaw: string): ParsedStatusWord {
 
   if (sw.startsWith('63C')) {
     const remaining = parseInt(sw.charAt(3), 16);
+    if (remaining === 0) {
+      return {
+        ok: false,
+        statusWord: sw,
+        code: 'PIN_BLOCKED',
+        message: 'Card PIN is blocked due to too many failed attempts.',
+        httpStatus: 423,
+        attemptsRemaining: 0,
+      };
+    }
     return {
       ok: false,
       statusWord: sw,
       code: 'WRONG_PIN',
       message: `Incorrect PIN. ${remaining} attempt(s) remaining.`,
-      httpStatus: 401,
+      httpStatus: 400,
       attemptsRemaining: remaining,
     };
   }

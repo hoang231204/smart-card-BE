@@ -114,11 +114,18 @@ async function handleCardCommandFailure(card: Card, sw: ParsedStatusWord): Promi
           : `Nhập sai PIN trên thẻ ${card.cardNumber} (còn ${remaining} lần thử).`,
       metadata: { attemptsRemaining: remaining, statusWord: sw.statusWord },
     });
-    throw new AppError(sw.message, 401, 'WRONG_PIN', {
-      statusWord: sw.statusWord,
-      attemptsRemaining: remaining,
-      pinBlocked: remaining === 0,
-    });
+    throw new AppError(
+      remaining === 0
+        ? 'Thẻ đã bị khóa do nhập sai mã PIN quá 3 lần. Vui lòng liên hệ quản trị viên để mở khóa.'
+        : sw.message,
+      remaining === 0 ? 423 : 400,
+      remaining === 0 ? 'PIN_BLOCKED' : 'WRONG_PIN',
+      {
+        statusWord: sw.statusWord,
+        attemptsRemaining: remaining,
+        pinBlocked: remaining === 0,
+      }
+    );
   }
 
   if (sw.code === 'PIN_BLOCKED' || sw.code === 'CARD_BLOCKED') {
