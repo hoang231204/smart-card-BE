@@ -17,7 +17,6 @@ export class Product extends Model<
   declare categoryId: ForeignKey<ProductCategory['id']>;
   declare name: string;
   declare price: number;
-  declare imageBase64: CreationOptional<string | null>;
   declare status: CreationOptional<CatalogStatus>;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
@@ -43,12 +42,6 @@ Product.init(
       type: DataTypes.BIGINT.UNSIGNED,
       allowNull: false,
       validate: { min: 1 },
-    },
-    imageBase64: {
-      type: DataTypes.TEXT('long'),
-      allowNull: true,
-      defaultValue: null,
-      field: 'image_base64',
     },
     status: {
       type: DataTypes.ENUM('ACTIVE', 'INACTIVE'),
