@@ -66,14 +66,15 @@ export async function sendApduCommand(params: {
 
     const sw = parseStatusWord(raw.statusWord);
 
-    await ApduLog.create({
+    // Fire-and-forget APDU audit logging so sequential chip commands don't wait on cloud DB latency
+    void ApduLog.create({
       sessionId,
       cardId,
       commandName,
       commandHexMasked: maskSensitiveApdu(commandName, commandHex),
       statusWord: raw.statusWord.toUpperCase().slice(0, 4),
       executionTimeMs: raw.executionTimeMs ?? null,
-    });
+    }).catch(() => undefined);
 
     if (throwOnCardError && !sw.ok) {
       throw new AppError(sw.message, sw.httpStatus, sw.code, {
@@ -197,11 +198,21 @@ export async function ensureAppletSelected(card: Card): Promise<string> {
       });
     }
 
-    if (card.simulatorStatus !== 'ACTIVE' || expiresAt) {
+    const nextExpiresAt = expiresAt ? new Date(expiresAt) : card.sessionExpiresAt;
+    const expiryDrifted =
+      nextExpiresAt &&
+      (!card.sessionExpiresAt ||
+        Math.abs(nextExpiresAt.getTime() - new Date(card.sessionExpiresAt).getTime()) > 60_000);
+
+    if (
+      card.simulatorSessionId !== sessionId ||
+      card.simulatorStatus !== 'ACTIVE' ||
+      expiryDrifted
+    ) {
       await card.update({
         simulatorSessionId: sessionId,
         simulatorStatus: 'ACTIVE',
-        sessionExpiresAt: expiresAt ? new Date(expiresAt) : card.sessionExpiresAt,
+        sessionExpiresAt: nextExpiresAt,
       });
     }
 

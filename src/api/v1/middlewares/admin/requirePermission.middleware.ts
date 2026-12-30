@@ -60,6 +60,35 @@ export const ADMIN_PERMISSIONS = [
 
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
 
+const PERMISSION_CACHE_TTL_MS = 45_000;
+
+interface CachedUserAuth {
+  isActive: boolean;
+  role: string;
+  roleId: number | null;
+  expiresAt: number;
+}
+
+interface CachedRolePerms {
+  permissions: string[] | null; // null = no matching role row in `roles` table
+  expiresAt: number;
+}
+
+const userAuthCache = new Map<number, CachedUserAuth>();
+const rolePermsCache = new Map<string, CachedRolePerms>();
+
+/**
+ * Clears cached user/role permission entries (call after updating roles, permissions, or users).
+ */
+export function invalidatePermissionCache(userId?: number): void {
+  if (userId !== undefined) {
+    userAuthCache.delete(userId);
+    return;
+  }
+  userAuthCache.clear();
+  rolePermsCache.clear();
+}
+
 /**
  * Finds the active Role row matching a role name (case-insensitive, e.g. 'OPERATOR' -> 'operator').
  */
@@ -91,6 +120,60 @@ export async function resolveUserRoleRecord(user: User): Promise<Role | null> {
   return findRoleByName(user.role);
 }
 
+async function getCachedUserAuth(userId: number): Promise<CachedUserAuth | null> {
+  const now = Date.now();
+  const cached = userAuthCache.get(userId);
+  if (cached && cached.expiresAt > now) {
+    return cached;
+  }
+  const user = await User.findByPk(userId, {
+    attributes: ['id', 'isActive', 'role', 'roleId'],
+  });
+  if (!user) return null;
+  const entry: CachedUserAuth = {
+    isActive: Boolean(user.isActive),
+    role: user.role,
+    roleId: user.roleId ? Number(user.roleId) : null,
+    expiresAt: now + PERMISSION_CACHE_TTL_MS,
+  };
+  userAuthCache.set(userId, entry);
+  return entry;
+}
+
+async function getCachedRolePermissions(
+  roleId: number | null,
+  roleName: string
+): Promise<string[] | null> {
+  const now = Date.now();
+  const cacheKey = roleId ? `id:${roleId}` : `name:${roleName.trim().toLowerCase()}`;
+  const cached = rolePermsCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.permissions;
+  }
+
+  let assignedRole: Role | null = null;
+  if (roleId) {
+    assignedRole = await Role.findOne({
+      where: { id: roleId, deleted: false },
+      attributes: ['id', 'permissions'],
+    });
+  }
+  if (!assignedRole) {
+    assignedRole = await findRoleByName(roleName);
+  }
+
+  const perms = assignedRole
+    ? Array.isArray(assignedRole.permissions)
+      ? assignedRole.permissions
+      : []
+    : null;
+  rolePermsCache.set(cacheKey, {
+    permissions: perms,
+    expiresAt: now + PERMISSION_CACHE_TTL_MS,
+  });
+  return perms;
+}
+
 export function requireAnyPermission(...requiredPermissions: (AdminPermission | string)[]) {
   return async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -99,18 +182,14 @@ export function requireAnyPermission(...requiredPermissions: (AdminPermission | 
         return;
       }
 
-      const user = await User.findByPk(req.user.userId);
+      const user = await getCachedUserAuth(req.user.userId);
       if (!user || !user.isActive) {
         next(new AppError('Account is inactive or not found', 401, 'UNAUTHORIZED'));
         return;
       }
 
-      const assignedRole = await resolveUserRoleRecord(user);
-      if (assignedRole) {
-        const permissions = Array.isArray(assignedRole.permissions)
-          ? assignedRole.permissions
-          : [];
-
+      const permissions = await getCachedRolePermissions(user.roleId, user.role);
+      if (permissions !== null) {
         if (requiredPermissions.some((perm) => permissions.includes(perm))) {
           next();
           return;

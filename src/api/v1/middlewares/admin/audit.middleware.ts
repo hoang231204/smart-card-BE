@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import { AuditSeverity } from '../../models/AuditLog';
 import { recordAuditEvent } from '../../services/audit.service';
+import { invalidatePermissionCache } from './requirePermission.middleware';
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -173,6 +174,9 @@ export function adminAuditMiddleware(req: Request, res: Response, next: NextFunc
   res.on('finish', () => {
     const statusCode = res.statusCode;
     const isSuccess = statusCode >= 200 && statusCode < 400;
+    if (isSuccess && (adminPath.startsWith('/roles') || adminPath.startsWith('/users'))) {
+      invalidatePermissionCache();
+    }
     const { action, label } = resolveAdminAuditAction(req.method, adminPath);
 
     const responseObj = capturedBody && typeof capturedBody === 'object'
