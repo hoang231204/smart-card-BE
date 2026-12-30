@@ -201,6 +201,21 @@ export async function handleDeleteProductCategory(req: Request, res: Response): 
 // PRODUCTS
 // ============================================================
 
+const MAX_PRODUCT_IMAGE_CHARS = 2_800_000; // ~2 MB binary
+
+function normalizeProductImageBase64(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new AppError('Hình ảnh sản phẩm không hợp lệ.', 400, 'INVALID_IMAGE');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > MAX_PRODUCT_IMAGE_CHARS) {
+    throw new AppError('Hình ảnh sản phẩm quá lớn (tối đa ~2MB).', 400, 'IMAGE_TOO_LARGE');
+  }
+  return trimmed;
+}
+
 export async function handleListProducts(req: Request, res: Response): Promise<void> {
   const where: Record<string, unknown> = {};
   if (req.query.categoryId) {
@@ -242,6 +257,7 @@ export async function handleListProducts(req: Request, res: Response): Promise<v
         parentCategoryName: parentName,
         name: p.name,
         price: Number(p.price),
+        imageBase64: p.imageBase64 ?? null,
         status: p.status,
         createdAt: p.createdAt,
         updatedAt: p.updatedAt,
@@ -251,10 +267,11 @@ export async function handleListProducts(req: Request, res: Response): Promise<v
 }
 
 export async function handleCreateProduct(req: Request, res: Response): Promise<void> {
-  const { categoryId, name, price, status } = (req.body ?? {}) as {
+  const { categoryId, name, price, imageBase64, status } = (req.body ?? {}) as {
     categoryId?: number | string;
     name?: string;
     price?: number | string;
+    imageBase64?: string | null;
     status?: CatalogStatus;
   };
 
@@ -274,10 +291,13 @@ export async function handleCreateProduct(req: Request, res: Response): Promise<
     throw new AppError('Giá sản phẩm phải là số nguyên dương (VNĐ).', 400, 'INVALID_AMOUNT');
   }
 
+  const normalizedImage = normalizeProductImageBase64(imageBase64);
+
   const created = await Product.create({
     categoryId: parsedCategoryId,
     name: trimmedName.slice(0, 200),
     price: parsedPrice,
+    imageBase64: normalizedImage,
     status: status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
   });
 
@@ -289,6 +309,7 @@ export async function handleCreateProduct(req: Request, res: Response): Promise<
       categoryName: category.name,
       name: created.name,
       price: Number(created.price),
+      imageBase64: created.imageBase64 ?? null,
       status: created.status,
       createdAt: created.createdAt,
     },
@@ -302,10 +323,11 @@ export async function handleUpdateProduct(req: Request, res: Response): Promise<
     throw new AppError(`Product not found: ${id}`, 404, 'PRODUCT_NOT_FOUND');
   }
 
-  const { categoryId, name, price, status } = (req.body ?? {}) as {
+  const { categoryId, name, price, imageBase64, status } = (req.body ?? {}) as {
     categoryId?: number | string;
     name?: string;
     price?: number | string;
+    imageBase64?: string | null;
     status?: CatalogStatus;
   };
 
@@ -331,10 +353,14 @@ export async function handleUpdateProduct(req: Request, res: Response): Promise<
     }
   }
 
+  const imageUpdate =
+    imageBase64 !== undefined ? { imageBase64: normalizeProductImageBase64(imageBase64) } : {};
+
   await product.update({
     categoryId: nextCategoryId,
     name: nextName.slice(0, 200),
     price: nextPrice,
+    ...imageUpdate,
     ...(status === 'ACTIVE' || status === 'INACTIVE' ? { status } : {}),
   });
 
@@ -345,6 +371,7 @@ export async function handleUpdateProduct(req: Request, res: Response): Promise<
       categoryId: Number(product.categoryId),
       name: product.name,
       price: Number(product.price),
+      imageBase64: product.imageBase64 ?? null,
       status: product.status,
       updatedAt: product.updatedAt,
     },
