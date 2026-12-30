@@ -8,6 +8,7 @@ import { ClassroomAttendance } from './ClassroomAttendance';
 import { ClassroomStudent } from './ClassroomStudent';
 import { DepositOrder } from './DepositOrder';
 import { Faculty } from './Faculty';
+import { InformationStudent } from './InformationStudent';
 import { LedgerEntry } from './LedgerEntry';
 import { Major } from './Major';
 import { Order } from './Order';
@@ -33,6 +34,18 @@ function setupAssociations(): void {
   // User <-> Student (1:1)
   User.hasOne(Student, { foreignKey: 'userId', as: 'studentProfile', onDelete: 'RESTRICT' });
   Student.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
+  // Student <-> InformationStudent (1:1)
+  Student.hasOne(InformationStudent, {
+    foreignKey: 'studentId',
+    as: 'information',
+    constraints: false,
+  });
+  InformationStudent.belongsTo(Student, {
+    foreignKey: 'studentId',
+    as: 'student',
+    constraints: false,
+  });
 
   // Student <-> Card (1:N)
   Student.hasMany(Card, { foreignKey: 'studentId', as: 'cards', onDelete: 'RESTRICT' });
@@ -160,6 +173,7 @@ export {
   Role,
   User,
   Student,
+  InformationStudent,
   Card,
   Wallet,
   Order,

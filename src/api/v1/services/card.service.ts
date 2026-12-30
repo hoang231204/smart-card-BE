@@ -1,22 +1,22 @@
 import { Op } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import { AppError } from '../middlewares/errorHandler';
-import { Card, Student } from '../models';
+import { Card, InformationStudent, Student } from '../models';
 import { CardStatus } from '../models/Card';
 import {
-  CardProfileTlvInput,
   DEFAULT_APPLET_AID,
   ParsedStatusWord,
   PHOTO_MAX_BYTES,
   decodeCardInfo,
   decodeCardStatus,
+  decodeEncryptedProfileTlv,
   decodePhotoInfo,
   decodePinStatus,
-  decodeProfileTlv,
   decodePublicKey,
   encodeBlockCard,
   encodeChangePin,
   encodeClearPhoto,
+  encodeEncryptedProfileChunks,
   encodeGenerateKeyPair,
   encodeGetCardInfo,
   encodeGetCardStatus,
@@ -28,18 +28,20 @@ import {
   encodeReadPhotoChunk,
   encodeResetPin,
   encodeSelect,
-  encodeSetProfileChunks,
   encodeTerminateCard,
   encodeUnblockCard,
   encodeVerifyPin,
   encodeWritePhotoChunks,
 } from '../utils/apduCodec';
 import {
-  prepareProfileUpdateFields,
+  decryptCardProfileFromChipWithAdmin,
+  decryptCardProfileFromChipWithPin,
+  encryptCardProfileForChip,
+  infoRowToProfile,
   rewrapStudentMasterKeyOnPinChange,
+  type StudentProfilePayload,
   wrapStudentMasterKeyForPin,
 } from './studentCrypto.service';
-import { safeDecryptProfile, type StudentProfilePayload } from '../controllers/client/student.controller';
 import { uncompressedPublicKeyToPem } from '../utils/ecdsaCrypto';
 import { ensureAppletSelected, sendApduCommand } from './apdu.service';
 import { recordAuditEvent } from './audit.service';
@@ -400,17 +402,16 @@ async function executeProvisionPipeline(params: {
     };
     await runWithSessionRecovery(verifyPinNow);
 
-    // 8. SET_PROFILE (TLV v1: tags 0x01..0x07 supported by Java Card Applet)
+    // 8. SET_PROFILE (AES-256-GCM encrypted student profile stored directly on Java Card chip)
     currentStep = 'SET_PROFILE';
-    const decryptedProfile = safeDecryptProfile(student);
-    const profileChunks = encodeSetProfileChunks({
+    const infoRow = await InformationStudent.findByPk(student.studentId);
+    const studentProfile = infoRowToProfile(infoRow, student.studentId);
+    const encryptedChipPayload = await encryptCardProfileForChip(student, studentProfile);
+    const profileChunks = encodeEncryptedProfileChunks({
       studentCode: student.studentId,
-      fullName: decryptedProfile.fullName,
-      email: decryptedProfile.email,
-      faculty: decryptedProfile.faculty,
-      major: decryptedProfile.major,
-      className: decryptedProfile.className,
-      academicYear: decryptedProfile.academicYear,
+      ivHex: encryptedChipPayload.ivHex,
+      authTagHex: encryptedChipPayload.authTagHex,
+      ciphertext: encryptedChipPayload.ciphertext,
     });
 
     const sendAllChunks = async (
@@ -1013,10 +1014,11 @@ export async function readCardOnChipData(cardId: string) {
   });
   const cardInfo = decodeCardInfo(infoRes.raw.data);
 
-  // Read profile TLV in 200-byte chunks
+  // Read profile TLV in 200-byte chunks from chip
   const profileChunks: Buffer[] = [];
   let profileOffset = 0;
-  let profile: Partial<CardProfileTlvInput> = {};
+  let profile: Partial<StudentProfilePayload> = {};
+  let encryptedOnChip = false;
   for (let i = 0; i < 6; i += 1) {
     const profRes = await sendApduCommand({
       sessionId,
@@ -1035,7 +1037,24 @@ export async function readCardOnChipData(cardId: string) {
     if (chunk.length < 200) break;
   }
   if (profileChunks.length > 0) {
-    profile = decodeProfileTlv(Buffer.concat(profileChunks));
+    const decoded = decodeEncryptedProfileTlv(Buffer.concat(profileChunks));
+    if (decoded.isEncrypted) {
+      encryptedOnChip = true;
+      const student = await Student.findByPk(card.studentId);
+      if (student && student.mkAdminWrapped) {
+        try {
+          profile = decryptCardProfileFromChipWithAdmin(student, {
+            ivHex: decoded.envelope.ivHex,
+            authTagHex: decoded.envelope.authTagHex,
+            ciphertext: decoded.envelope.ciphertext,
+          });
+        } catch {
+          profile = { studentCode: decoded.envelope.studentCode || card.studentId };
+        }
+      }
+    } else {
+      profile = decoded.legacyProfile;
+    }
   }
 
   // Read photo info + photo bytes in 250-byte chunks
@@ -1085,18 +1104,152 @@ export async function readCardOnChipData(cardId: string) {
     studentId: String(cardInfo.studentId || card.studentId),
     mustChangePin: Boolean(card.mustChangePin),
     profileSyncStatus: String(card.profileSyncStatus ?? 'SYNCED'),
+    encryptedOnChip,
     profile: {
       studentCode: profile.studentCode ?? card.studentId,
       fullName: profile.fullName ?? '',
+      dateOfBirth: profile.dateOfBirth ?? '',
       email: profile.email ?? '',
+      phone: profile.phone ?? '',
+      hometown: profile.hometown ?? '',
+      permanentAddress: profile.permanentAddress ?? '',
+      fatherName: profile.fatherName ?? '',
+      fatherPhone: profile.fatherPhone ?? '',
+      motherName: profile.motherName ?? '',
+      motherPhone: profile.motherPhone ?? '',
       faculty: profile.faculty ?? '',
       major: profile.major ?? '',
       className: profile.className ?? '',
       academicYear: profile.academicYear ?? '',
-      dateOfBirth: profile.dateOfBirth ?? '',
     },
     photoBase64,
     photoBytes,
+  };
+}
+
+/**
+ * Reads encrypted AES-256-GCM student profile directly from the Java Card chip (GET_PROFILE)
+ * after verifying PIN (VERIFY_PIN), then derives KEK_PIN via PBKDF2-HMAC-SHA256 to unwrap MK
+ * and decrypt the chip payload.
+ * Enforces first-time PIN change (`mustChangePin = false`).
+ */
+export async function decryptChipProfileWithPin(
+  cardId: string,
+  pin: string
+): Promise<{
+  profile: StudentProfilePayload;
+  photoBase64: string | null;
+}> {
+  const card = await findCardOrThrow(cardId);
+  assertBackendCardUsable(card);
+
+  if (card.mustChangePin) {
+    throw new AppError(
+      'Vui lòng đổi mã PIN mặc định (123456) trước khi xem thông tin chi tiết.',
+      403,
+      'MUST_CHANGE_PIN'
+    );
+  }
+
+  const student = await Student.findByPk(card.studentId);
+  if (!student) {
+    throw new AppError(`Student not found: ${card.studentId}`, 404, 'STUDENT_NOT_FOUND');
+  }
+
+  // 1. Verify PIN on hardware chip (enforces 3-attempt hardware counter)
+  await verifyCardPin(card.cardId, pin);
+
+  // 2. Ensure MK is wrapped for this PIN
+  if (!student.mkPinWrapped || !student.mkPinSalt) {
+    await wrapStudentMasterKeyForPin(student, pin);
+  }
+
+  // 3. Read raw TLV profile bytes directly from the Java Card chip
+  const sessionId = await ensureAppletSelected(card);
+  const profileChunks: Buffer[] = [];
+  let profileOffset = 0;
+  for (let i = 0; i < 6; i += 1) {
+    const profRes = await sendApduCommand({
+      sessionId,
+      cardId: card.cardId,
+      commandName: 'GET_PROFILE',
+      commandHex: encodeGetProfileChunk(profileOffset, 200),
+      throwOnCardError: false,
+    });
+    if (!profRes.sw.ok) break;
+    const chunk = Buffer.from(profRes.raw.data, 'hex');
+    if (chunk.length === 0) break;
+    profileChunks.push(chunk);
+    profileOffset += chunk.length;
+    if (chunk.length < 200) break;
+  }
+
+  // 4. Decrypt chip payload using PIN-derived KEK -> MK -> AES-256-GCM
+  let decryptedProfile: StudentProfilePayload;
+  if (profileChunks.length > 0) {
+    const decoded = decodeEncryptedProfileTlv(Buffer.concat(profileChunks));
+    if (decoded.isEncrypted) {
+      const chipEncrypted = {
+        ivHex: decoded.envelope.ivHex,
+        authTagHex: decoded.envelope.authTagHex,
+        ciphertext: decoded.envelope.ciphertext,
+      };
+      try {
+        decryptedProfile = decryptCardProfileFromChipWithPin(student, pin, chipEncrypted);
+      } catch {
+        // Re-sync mk_pin_wrapped if chip PIN passed but wrap was stale
+        await wrapStudentMasterKeyForPin(student, pin);
+        decryptedProfile = decryptCardProfileFromChipWithPin(student, pin, chipEncrypted);
+      }
+    } else {
+      // Legacy card issued before chip encryption: encrypt from information_student and upgrade chip on the fly
+      const infoRow = await InformationStudent.findByPk(student.studentId);
+      const fullInfo = infoRowToProfile(infoRow, student.studentId);
+      const encryptedChip = await encryptCardProfileForChip(student, fullInfo);
+      const writeCmds = encodeEncryptedProfileChunks({
+        studentCode: student.studentId,
+        ivHex: encryptedChip.ivHex,
+        authTagHex: encryptedChip.authTagHex,
+        ciphertext: encryptedChip.ciphertext,
+      });
+      for (const cmdHex of writeCmds) {
+        await sendApduCommand({
+          sessionId,
+          cardId: card.cardId,
+          commandName: 'SET_PROFILE',
+          commandHex: cmdHex,
+        });
+      }
+      decryptedProfile = decryptCardProfileFromChipWithPin(student, pin, encryptedChip);
+    }
+  } else {
+    throw new AppError(
+      'Không tìm thấy dữ liệu hồ sơ mã hóa trên thẻ. Vui lòng đồng bộ hoặc cấp lại thẻ.',
+      404,
+      'CARD_PROFILE_EMPTY'
+    );
+  }
+
+  return {
+    profile: {
+      studentCode: decryptedProfile.studentCode ?? student.studentId,
+      fullName: decryptedProfile.fullName ?? student.studentId,
+      dateOfBirth: decryptedProfile.dateOfBirth ?? '',
+      email: decryptedProfile.email ?? '',
+      phone: decryptedProfile.phone ?? '',
+      hometown: decryptedProfile.hometown ?? '',
+      permanentAddress: decryptedProfile.permanentAddress ?? '',
+      fatherName: decryptedProfile.fatherName ?? '',
+      fatherPhone: decryptedProfile.fatherPhone ?? '',
+      motherName: decryptedProfile.motherName ?? '',
+      motherPhone: decryptedProfile.motherPhone ?? '',
+      faculty: decryptedProfile.faculty ?? '',
+      major: decryptedProfile.major ?? '',
+      className: decryptedProfile.className ?? '',
+      academicYear: decryptedProfile.academicYear ?? '',
+      status: decryptedProfile.status ?? 'ACTIVE',
+    },
+    photoBase64: student.photoBase64 ?? null,
   };
 }
 
@@ -1126,7 +1279,8 @@ export async function updateCardProfileAndDb(params: {
     return value.trim();
   };
 
-  const current = safeDecryptProfile(student);
+  const existingInfo = await InformationStudent.findByPk(card.studentId);
+  const current = infoRowToProfile(existingInfo, card.studentId);
   const merged: StudentProfilePayload = {
     ...current,
     ...(profilePatch.fullName !== undefined
@@ -1150,8 +1304,14 @@ export async function updateCardProfileAndDb(params: {
     ...(profilePatch.fatherName !== undefined
       ? { fatherName: asOptionalString(profilePatch.fatherName, 'fatherName')! }
       : {}),
+    ...(profilePatch.fatherPhone !== undefined
+      ? { fatherPhone: asOptionalString(profilePatch.fatherPhone, 'fatherPhone')! }
+      : {}),
     ...(profilePatch.motherName !== undefined
       ? { motherName: asOptionalString(profilePatch.motherName, 'motherName')! }
+      : {}),
+    ...(profilePatch.motherPhone !== undefined
+      ? { motherPhone: asOptionalString(profilePatch.motherPhone, 'motherPhone')! }
       : {}),
     ...(profilePatch.faculty !== undefined
       ? { faculty: asOptionalString(profilePatch.faculty, 'faculty')! }
@@ -1167,15 +1327,12 @@ export async function updateCardProfileAndDb(params: {
       : {}),
   };
 
-  const profileCommands = encodeSetProfileChunks({
+  const encryptedChip = await encryptCardProfileForChip(student, merged);
+  const profileCommands = encodeEncryptedProfileChunks({
     studentCode: student.studentId,
-    fullName: merged.fullName,
-    email: merged.email,
-    faculty: merged.faculty,
-    major: merged.major,
-    className: merged.className,
-    academicYear: merged.academicYear,
-    dateOfBirth: merged.dateOfBirth,
+    ivHex: encryptedChip.ivHex,
+    authTagHex: encryptedChip.authTagHex,
+    ciphertext: encryptedChip.ciphertext,
   });
 
   await verifyCardPin(card.cardId, pin);
@@ -1191,8 +1348,44 @@ export async function updateCardProfileAndDb(params: {
   }
 
   try {
-    const encryptedFields = prepareProfileUpdateFields(student, merged);
-    await student.update(encryptedFields);
+    if (existingInfo) {
+      await existingInfo.update({
+        fullName: merged.fullName,
+        dateOfBirth: merged.dateOfBirth ?? '',
+        email: merged.email ?? '',
+        phone: merged.phone ?? '',
+        hometown: merged.hometown ?? '',
+        permanentAddress: merged.permanentAddress ?? '',
+        fatherName: merged.fatherName ?? '',
+        fatherPhone: merged.fatherPhone ?? '',
+        motherName: merged.motherName ?? '',
+        motherPhone: merged.motherPhone ?? '',
+        faculty: merged.faculty ?? '',
+        major: merged.major ?? '',
+        className: merged.className ?? '',
+        academicYear: merged.academicYear ?? '',
+      });
+    } else {
+      await InformationStudent.create({
+        studentId: student.studentId,
+        fullName: merged.fullName,
+        dateOfBirth: merged.dateOfBirth ?? '',
+        email: merged.email ?? '',
+        phone: merged.phone ?? '',
+        hometown: merged.hometown ?? '',
+        permanentAddress: merged.permanentAddress ?? '',
+        fatherName: merged.fatherName ?? '',
+        fatherPhone: merged.fatherPhone ?? '',
+        motherName: merged.motherName ?? '',
+        motherPhone: merged.motherPhone ?? '',
+        faculty: merged.faculty ?? '',
+        major: merged.major ?? '',
+        className: merged.className ?? '',
+        academicYear: merged.academicYear ?? '',
+        status: merged.status ?? 'ACTIVE',
+        walletStatus: merged.walletStatus ?? 'ACTIVE',
+      });
+    }
     await card.update({ profileSyncStatus: 'SYNCED' });
   } catch (dbErr) {
     await card.update({ profileSyncStatus: 'OUT_OF_SYNC' }).catch(() => undefined);

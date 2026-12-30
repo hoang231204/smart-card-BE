@@ -733,6 +733,142 @@ export function decodeProfileTlv(raw: Buffer): Partial<CardProfileTlvInput> {
   return out;
 }
 
+export interface EncryptedChipProfileEnvelope {
+  studentCode: string;
+  ivHex: string;
+  authTagHex: string;
+  ciphertext: string; // base64
+}
+
+export type DecodedChipProfileResult =
+  | {
+      isEncrypted: true;
+      envelope: EncryptedChipProfileEnvelope;
+    }
+  | {
+      isEncrypted: false;
+      legacyProfile: Partial<CardProfileTlvInput>;
+    };
+
+const ENCRYPTED_TLV_PREFIX = 'ENC1:';
+const ENCRYPTED_CIPHER_CHUNK_SIZE = 240; // max 4 chunks (tags 0x04..0x07) = 960 bytes raw binary
+
+/**
+ * Encodes an AES-256-GCM encrypted student profile into TLV v1 (compatible with
+ * StudentCardApplet's tags 0x01..0x07 and 1024-byte limit without modifying the applet):
+ *   - 0x01: "ENC1:<studentCode>"
+ *   - 0x02: 12-byte raw binary IV
+ *   - 0x03: 16-byte raw binary AuthTag
+ *   - 0x04..0x07: raw binary AES-256-GCM ciphertext split across up to 4 tags (<= 240B each)
+ */
+export function encodeEncryptedProfileChunks(envelope: EncryptedChipProfileEnvelope): string[] {
+  const markerBuf = Buffer.from(`${ENCRYPTED_TLV_PREFIX}${envelope.studentCode.trim()}`, 'utf8');
+  const ivBuf = Buffer.from(envelope.ivHex, 'hex');
+  const tagBuf = Buffer.from(envelope.authTagHex, 'hex');
+  const cipherBuf = Buffer.from(envelope.ciphertext, 'base64');
+
+  if (ivBuf.length !== 12 || tagBuf.length !== 16) {
+    throw new AppError('Invalid AES-256-GCM IV or AuthTag length for chip TLV', 400, 'INVALID_PROFILE_TLV');
+  }
+  if (cipherBuf.length === 0 || cipherBuf.length > ENCRYPTED_CIPHER_CHUNK_SIZE * 4) {
+    throw new AppError(
+      `Encrypted profile ciphertext (${cipherBuf.length}B) exceeds card capacity (${ENCRYPTED_CIPHER_CHUNK_SIZE * 4}B)`,
+      400,
+      'PROFILE_TLV_TOO_LARGE'
+    );
+  }
+
+  const parts: Buffer[] = [
+    Buffer.from([0x01]), // TLV schema version 0x01
+    Buffer.from([0x01, markerBuf.length]),
+    markerBuf,
+    Buffer.from([0x02, ivBuf.length]),
+    ivBuf,
+    Buffer.from([0x03, tagBuf.length]),
+    tagBuf,
+  ];
+
+  let tagId = 0x04;
+  for (let offset = 0; offset < cipherBuf.length; offset += ENCRYPTED_CIPHER_CHUNK_SIZE) {
+    const slice = cipherBuf.subarray(
+      offset,
+      Math.min(offset + ENCRYPTED_CIPHER_CHUNK_SIZE, cipherBuf.length)
+    );
+    parts.push(Buffer.from([tagId, slice.length]), slice);
+    tagId += 1;
+  }
+
+  const tlv = Buffer.concat(parts);
+  if (tlv.length > PROFILE_TLV_MAX_BYTES) {
+    throw new AppError(
+      `Encrypted profile TLV (${tlv.length}B) exceeds card limit of ${PROFILE_TLV_MAX_BYTES} bytes`,
+      400,
+      'PROFILE_TLV_TOO_LARGE'
+    );
+  }
+
+  const commands: string[] = [];
+  for (let offset = 0; offset < tlv.length; offset += PROFILE_CHUNK_SIZE) {
+    const chunk = tlv.subarray(offset, Math.min(offset + PROFILE_CHUNK_SIZE, tlv.length));
+    const isLast = offset + chunk.length >= tlv.length;
+    const cla = isLast ? 0x80 : 0x90;
+    commands.push(buildApdu(cla, 0x40, 0x00, 0x00, chunk));
+  }
+  return commands;
+}
+
+/**
+ * Decodes raw GET_PROFILE TLV bytes from the chip.
+ * Recognizes `ENC1:<studentCode>` encrypted envelopes and falls back to legacy plaintext TLV.
+ */
+export function decodeEncryptedProfileTlv(raw: Buffer): DecodedChipProfileResult {
+  if (raw.length < 3 || raw.readUInt8(0) !== 0x01) {
+    return { isEncrypted: false, legacyProfile: {} };
+  }
+
+  let marker = '';
+  let ivBuf: Buffer | null = null;
+  let tagBuf: Buffer | null = null;
+  const cipherChunks: Buffer[] = [];
+
+  let pos = 1;
+  while (pos + 2 <= raw.length) {
+    const tag = raw.readUInt8(pos);
+    const len = raw.readUInt8(pos + 1);
+    pos += 2;
+    if (pos + len > raw.length) break;
+    const slice = raw.subarray(pos, pos + len);
+    pos += len;
+
+    if (tag === 0x01) {
+      marker = slice.toString('utf8');
+    } else if (tag === 0x02) {
+      ivBuf = Buffer.from(slice);
+    } else if (tag === 0x03) {
+      tagBuf = Buffer.from(slice);
+    } else if (tag >= 0x04 && tag <= 0x07) {
+      cipherChunks.push(Buffer.from(slice));
+    }
+  }
+
+  if (marker.startsWith(ENCRYPTED_TLV_PREFIX) && ivBuf && tagBuf && cipherChunks.length > 0) {
+    return {
+      isEncrypted: true,
+      envelope: {
+        studentCode: marker.slice(ENCRYPTED_TLV_PREFIX.length),
+        ivHex: ivBuf.toString('hex'),
+        authTagHex: tagBuf.toString('hex'),
+        ciphertext: Buffer.concat(cipherChunks).toString('base64'),
+      },
+    };
+  }
+
+  return {
+    isEncrypted: false,
+    legacyProfile: decodeProfileTlv(raw),
+  };
+}
+
 /** GET_PHOTO_INFO: 80 44 00 00 00 */
 export function encodeGetPhotoInfo(): string {
   return buildApdu(0x80, 0x44, 0x00, 0x00, undefined, 0x00);

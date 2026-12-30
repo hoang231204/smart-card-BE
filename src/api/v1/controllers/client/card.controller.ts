@@ -3,6 +3,7 @@ import { AppError } from '../../middlewares/errorHandler';
 import { Card, Student, Transaction } from '../../models';
 import {
   changeCardPin,
+  decryptChipProfileWithPin,
   findCardOrThrow,
   getCardPinStatus,
   readCardOnChipData,
@@ -14,10 +15,6 @@ import {
 } from '../../services/card.service';
 import { getWalletByStudentId } from '../../services/wallet.service';
 import { ResetMode } from '../../services/simulator.client';
-import {
-  decryptStudentProfileWithPin,
-  wrapStudentMasterKeyForPin,
-} from '../../services/studentCrypto.service';
 import { DEFAULT_KDF_ITERATIONS } from '../../utils/aesCrypto';
 import { type StudentProfilePayload } from './student.controller';
 
@@ -173,7 +170,7 @@ export async function handleReadCardOnChip(req: Request, res: Response): Promise
   res.status(200).json({ success: true, data: result });
 }
 
-/** UC06: Verify PIN and return full sensitive student details (wallet, transactions, profile) */
+/** UC06: Verify PIN, read encrypted profile from Java Card chip, decrypt via PIN-derived KEK, and return wallet + transactions */
 export async function handleUnlockCardDetails(req: Request, res: Response): Promise<void> {
   const cardId = String(req.params.id);
   const card = await findCardOrThrow(cardId);
@@ -184,7 +181,7 @@ export async function handleUnlockCardDetails(req: Request, res: Response): Prom
     throw new AppError('pin is required', 400, 'INVALID_REQUEST');
   }
 
-  await verifyCardPin(cardId, pin);
+  const { profile, photoBase64 } = await decryptChipProfileWithPin(cardId, pin.trim());
 
   const [student, wallet, txRows] = await Promise.all([
     Student.findByPk(card.studentId),
@@ -196,18 +193,7 @@ export async function handleUnlockCardDetails(req: Request, res: Response): Prom
     }),
   ]);
 
-  let profile: StudentProfilePayload | null = null;
-  if (student) {
-    if (!student.mkPinWrapped || !student.mkPinSalt) {
-      await wrapStudentMasterKeyForPin(student, pin);
-    }
-    try {
-      profile = decryptStudentProfileWithPin(student, pin);
-    } catch {
-      await wrapStudentMasterKeyForPin(student, pin);
-      profile = decryptStudentProfileWithPin(student, pin);
-    }
-  }
+  const resolvedPhoto = photoBase64 ?? student?.photoBase64 ?? null;
 
   res.status(200).json({
     success: true,
@@ -220,15 +206,14 @@ export async function handleUnlockCardDetails(req: Request, res: Response): Prom
             iterations: student.mkKdfIterations || DEFAULT_KDF_ITERATIONS,
             keyWrap: 'AES-256-GCM',
             decryptedByPinKdf: true,
+            source: 'JAVA_CARD_CHIP',
           }
         : null,
-      profile: profile
-        ? {
-            ...profile,
-            photoBase64: student?.photoBase64 ?? null,
-          }
-        : null,
-      photoBase64: student?.photoBase64 ?? null,
+      profile: {
+        ...profile,
+        photoBase64: resolvedPhoto,
+      },
+      photoBase64: resolvedPhoto,
       transactions: txRows.map((tx) => ({
         id: Number(tx.id),
         txCode: tx.txCode,

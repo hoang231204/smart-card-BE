@@ -5,13 +5,13 @@ import { AppError } from '../middlewares/errorHandler';
 import {
   Card,
   DepositOrder,
+  InformationStudent,
   LedgerEntry,
   sequelize,
   Student,
   Transaction,
   Wallet,
 } from '../models';
-import { safeDecryptProfile } from '../controllers/client/student.controller';
 import {
   buildVnpayPaymentUrl,
   formatVnpayDate,
@@ -73,7 +73,8 @@ export async function createVnpayDeposit(params: {
   if (!student) {
     throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
   }
-  if (safeDecryptProfile(student).walletStatus === 'SUSPENDED') {
+  const info = await InformationStudent.findByPk(studentId);
+  if (info?.walletStatus === 'SUSPENDED') {
     throw new AppError('Ví sinh viên đang bị tạm khóa, không thể nạp tiền.', 423, 'WALLET_SUSPENDED');
   }
 

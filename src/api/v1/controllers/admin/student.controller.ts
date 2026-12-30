@@ -7,6 +7,7 @@ import {
   AuditLog,
   Card,
   Faculty,
+  InformationStudent,
   Order,
   PaymentChallenge,
   sequelize,
@@ -16,32 +17,35 @@ import {
   Wallet,
 } from '../../models';
 import {
-  encryptNewStudentProfile,
-  prepareProfileUpdateFields,
+  createStudentMasterKeyFields,
+  infoRowToProfile,
+  type StudentProfilePayload,
 } from '../../services/studentCrypto.service';
 import { normalizeAndValidatePhotoBase64 } from '../../validations/admin/student.validation';
-import { safeDecryptProfile, type StudentProfilePayload } from '../client/student.controller';
 
-export { getStudentProfile, type StudentProfilePayload } from '../client/student.controller';
+export { getStudentProfile } from '../client/student.controller';
+export type { StudentProfilePayload } from '../../services/studentCrypto.service';
 
 /**
  * GET /api/v1/admin/students
- * Lists all students with decrypted profile fields (ADMIN / OPERATOR).
+ * Lists all students from `information_student` (ADMIN / OPERATOR).
  */
 export async function listStudents(_req: Request, res: Response): Promise<void> {
-  const students = await Student.findAll({
-    order: [['createdAt', 'DESC']],
-  });
-  const users = await User.findAll({
-    where: { role: 'STUDENT' },
-    attributes: ['id', 'username', 'isActive'],
-  });
+  const [students, infos, users] = await Promise.all([
+    Student.findAll({ order: [['createdAt', 'DESC']] }),
+    InformationStudent.findAll(),
+    User.findAll({
+      where: { role: 'STUDENT' },
+      attributes: ['id', 'username', 'isActive'],
+    }),
+  ]);
+  const infoByStudentId = new Map(infos.map((i) => [i.studentId, i]));
   const userById = new Map(users.map((u) => [Number(u.id), u]));
 
   res.status(200).json({
     success: true,
     data: students.map((student) => {
-      const profile = safeDecryptProfile(student);
+      const profile = infoRowToProfile(infoByStudentId.get(student.studentId), student.studentId);
       const user = userById.get(Number(student.userId));
       return {
         studentId: student.studentId,
@@ -54,7 +58,9 @@ export async function listStudents(_req: Request, res: Response): Promise<void> 
         hometown: profile.hometown ?? '',
         permanentAddress: profile.permanentAddress ?? '',
         fatherName: profile.fatherName ?? '',
+        fatherPhone: profile.fatherPhone ?? '',
         motherName: profile.motherName ?? '',
+        motherPhone: profile.motherPhone ?? '',
         faculty: profile.faculty ?? '',
         major: profile.major ?? '',
         className: profile.className ?? '',
@@ -145,7 +151,9 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
     hometown = '',
     permanentAddress = '',
     fatherName = '',
+    fatherPhone = '',
     motherName = '',
+    motherPhone = '',
     faculty = '',
     major = '',
     className = '',
@@ -165,7 +173,9 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
     hometown?: string;
     permanentAddress?: string;
     fatherName?: string;
+    fatherPhone?: string;
     motherName?: string;
+    motherPhone?: string;
     faculty?: string;
     major?: string;
     className?: string;
@@ -205,14 +215,16 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
     hometown: hometown.trim(),
     permanentAddress: permanentAddress.trim(),
     fatherName: fatherName.trim(),
+    fatherPhone: fatherPhone.trim(),
     motherName: motherName.trim(),
+    motherPhone: motherPhone.trim(),
     faculty: faculty.trim(),
     major: major.trim(),
     className: className.trim(),
     academicYear: academicYear.trim(),
     status,
   };
-  const encrypted = encryptNewStudentProfile(studentId, profilePayload);
+  const masterKeyFields = createStudentMasterKeyFields(studentId);
   const normalizedPhoto = normalizeAndValidatePhotoBase64(photoBase64);
   const passwordHash = await bcrypt.hash(password, 10);
 
@@ -231,8 +243,31 @@ export async function createStudent(req: Request, res: Response): Promise<void> 
       {
         studentId,
         userId: Number(user.id),
-        ...encrypted,
+        ...masterKeyFields,
         photoBase64: normalizedPhoto,
+      },
+      { transaction: t }
+    );
+
+    await InformationStudent.create(
+      {
+        studentId: student.studentId,
+        fullName: profilePayload.fullName,
+        dateOfBirth: profilePayload.dateOfBirth ?? '',
+        email: profilePayload.email ?? '',
+        phone: profilePayload.phone ?? '',
+        hometown: profilePayload.hometown ?? '',
+        permanentAddress: profilePayload.permanentAddress ?? '',
+        fatherName: profilePayload.fatherName ?? '',
+        fatherPhone: profilePayload.fatherPhone ?? '',
+        motherName: profilePayload.motherName ?? '',
+        motherPhone: profilePayload.motherPhone ?? '',
+        faculty: profilePayload.faculty ?? '',
+        major: profilePayload.major ?? '',
+        className: profilePayload.className ?? '',
+        academicYear: profilePayload.academicYear ?? '',
+        status,
+        walletStatus: 'ACTIVE',
       },
       { transaction: t }
     );
@@ -273,7 +308,8 @@ export async function updateStudent(req: Request, res: Response): Promise<void> 
     throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
   }
 
-  const current = safeDecryptProfile(student);
+  const existingInfo = await InformationStudent.findByPk(studentId);
+  const current = infoRowToProfile(existingInfo, studentId);
   const body = req.body as Partial<StudentProfilePayload> & { photoBase64?: string | null };
 
   const nextProfile: StudentProfilePayload = {
@@ -288,29 +324,69 @@ export async function updateStudent(req: Request, res: Response): Promise<void> 
         ? body.permanentAddress.trim()
         : (current.permanentAddress ?? ''),
     fatherName: body.fatherName !== undefined ? body.fatherName.trim() : (current.fatherName ?? ''),
+    fatherPhone:
+      body.fatherPhone !== undefined ? body.fatherPhone.trim() : (current.fatherPhone ?? ''),
     motherName: body.motherName !== undefined ? body.motherName.trim() : (current.motherName ?? ''),
+    motherPhone:
+      body.motherPhone !== undefined ? body.motherPhone.trim() : (current.motherPhone ?? ''),
     faculty: body.faculty !== undefined ? body.faculty.trim() : (current.faculty ?? ''),
     major: body.major !== undefined ? body.major.trim() : (current.major ?? ''),
     className: body.className !== undefined ? body.className.trim() : (current.className ?? ''),
     academicYear:
       body.academicYear !== undefined ? body.academicYear.trim() : (current.academicYear ?? ''),
     status: body.status ?? current.status ?? 'ACTIVE',
-    ...(current.walletStatus ? { walletStatus: current.walletStatus } : {}),
+    walletStatus: current.walletStatus ?? 'ACTIVE',
   };
 
   if (!nextProfile.fullName) {
     throw new AppError('fullName cannot be empty', 400, 'INVALID_REQUEST');
   }
 
-  const encryptedFields = prepareProfileUpdateFields(student, nextProfile);
-  const photoUpdate =
-    body.photoBase64 !== undefined
-      ? { photoBase64: normalizeAndValidatePhotoBase64(body.photoBase64) }
-      : {};
-  await student.update({
-    ...encryptedFields,
-    ...photoUpdate,
-  });
+  if (existingInfo) {
+    await existingInfo.update({
+      fullName: nextProfile.fullName,
+      dateOfBirth: nextProfile.dateOfBirth ?? '',
+      email: nextProfile.email ?? '',
+      phone: nextProfile.phone ?? '',
+      hometown: nextProfile.hometown ?? '',
+      permanentAddress: nextProfile.permanentAddress ?? '',
+      fatherName: nextProfile.fatherName ?? '',
+      fatherPhone: nextProfile.fatherPhone ?? '',
+      motherName: nextProfile.motherName ?? '',
+      motherPhone: nextProfile.motherPhone ?? '',
+      faculty: nextProfile.faculty ?? '',
+      major: nextProfile.major ?? '',
+      className: nextProfile.className ?? '',
+      academicYear: nextProfile.academicYear ?? '',
+      status: nextProfile.status ?? 'ACTIVE',
+    });
+  } else {
+    await InformationStudent.create({
+      studentId,
+      fullName: nextProfile.fullName,
+      dateOfBirth: nextProfile.dateOfBirth ?? '',
+      email: nextProfile.email ?? '',
+      phone: nextProfile.phone ?? '',
+      hometown: nextProfile.hometown ?? '',
+      permanentAddress: nextProfile.permanentAddress ?? '',
+      fatherName: nextProfile.fatherName ?? '',
+      fatherPhone: nextProfile.fatherPhone ?? '',
+      motherName: nextProfile.motherName ?? '',
+      motherPhone: nextProfile.motherPhone ?? '',
+      faculty: nextProfile.faculty ?? '',
+      major: nextProfile.major ?? '',
+      className: nextProfile.className ?? '',
+      academicYear: nextProfile.academicYear ?? '',
+      status: nextProfile.status ?? 'ACTIVE',
+      walletStatus: nextProfile.walletStatus ?? 'ACTIVE',
+    });
+  }
+
+  if (body.photoBase64 !== undefined) {
+    await student.update({
+      photoBase64: normalizeAndValidatePhotoBase64(body.photoBase64),
+    });
+  }
 
   await Card.update(
     { profileSyncStatus: 'OUT_OF_SYNC' },
@@ -354,18 +430,26 @@ export async function updateStudentStatus(req: Request, res: Response): Promise<
     throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
   }
 
-  const current = safeDecryptProfile(student);
+  const existingInfo = await InformationStudent.findByPk(studentId);
+  const current = infoRowToProfile(existingInfo, studentId);
   const nextProfile: StudentProfilePayload = {
     ...current,
     status,
   };
-  const encryptedFields = prepareProfileUpdateFields(student, nextProfile);
 
   await sequelize.transaction(async (t) => {
-    await student.update(
-      encryptedFields,
-      { transaction: t }
-    );
+    if (existingInfo) {
+      await existingInfo.update({ status }, { transaction: t });
+    } else {
+      await InformationStudent.create(
+        {
+          studentId,
+          fullName: studentId,
+          status,
+        },
+        { transaction: t }
+      );
+    }
 
     await User.update(
       { isActive: status !== 'SUSPENDED' },
@@ -448,6 +532,7 @@ export async function deleteStudent(req: Request, res: Response): Promise<void> 
     }
 
     await Wallet.destroy({ where: { studentId }, transaction: t });
+    await InformationStudent.destroy({ where: { studentId }, transaction: t });
     const userId = Number(student.userId);
     await student.destroy({ transaction: t });
     await User.destroy({ where: { id: userId, role: 'STUDENT' }, transaction: t });

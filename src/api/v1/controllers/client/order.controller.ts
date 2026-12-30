@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import { Op, WhereOptions } from 'sequelize';
 import { env } from '../../../../config/env';
 import { AppError } from '../../middlewares/errorHandler';
-import { AuditLog, Order, Product, Student } from '../../models';
+import { AuditLog, InformationStudent, Order, Product } from '../../models';
 import { OrderPaymentMethod } from '../../models/Order';
 import { getDataInPageAndFields, getPayload } from '../../utils/queryPagination';
 import {
@@ -11,7 +11,6 @@ import {
   generateOrderVietqrRef,
 } from '../../utils/vietqr.util';
 import { getPaymentMethodSettingsData } from '../admin/settings.controller';
-import { safeDecryptProfile } from './student.controller';
 
 const ORDER_LIST_SCHEMA = {
   properties: {
@@ -86,13 +85,13 @@ async function buildStudentNameMap(studentIds: Array<string | null | undefined>)
     new Set(studentIds.map((id) => id?.trim()).filter((id): id is string => Boolean(id)))
   );
   if (uniqueIds.length === 0) return new Map();
-  const students = await Student.findAll({
+  const infos = await InformationStudent.findAll({
     where: { studentId: { [Op.in]: uniqueIds } },
+    attributes: ['studentId', 'fullName'],
   });
   const map = new Map<string, string>();
-  for (const s of students) {
-    const profile = safeDecryptProfile(s);
-    map.set(s.studentId.trim().toUpperCase(), profile.fullName || s.studentId);
+  for (const info of infos) {
+    map.set(info.studentId.trim().toUpperCase(), info.fullName || info.studentId);
   }
   return map;
 }

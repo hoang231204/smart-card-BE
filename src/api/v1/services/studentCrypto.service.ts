@@ -1,8 +1,8 @@
 import { Transaction } from 'sequelize';
-import { Student } from '../models';
+import { InformationStudent, Student } from '../models';
 import {
   DEFAULT_KDF_ITERATIONS,
-  decryptProfile,
+  EncryptedProfilePayload,
   decryptProfileWithKey,
   encryptProfileWithKey,
   generateMasterKey,
@@ -14,6 +14,7 @@ import {
 } from '../utils/aesCrypto';
 
 export interface StudentProfilePayload {
+  studentCode?: string;
   fullName: string;
   dateOfBirth?: string;
   email?: string;
@@ -21,7 +22,9 @@ export interface StudentProfilePayload {
   hometown?: string;
   permanentAddress?: string;
   fatherName?: string;
+  fatherPhone?: string;
   motherName?: string;
+  motherPhone?: string;
   faculty?: string;
   major?: string;
   className?: string;
@@ -30,39 +33,21 @@ export interface StudentProfilePayload {
   walletStatus?: 'ACTIVE' | 'SUSPENDED';
 }
 
-export interface EncryptedStudentCreateFields {
-  profileCiphertext: string;
-  profileIv: string;
-  profileAuthTag: string;
+export interface StudentMasterKeyInitFields {
   mkAdminWrapped: string;
   mkKdfIterations: number;
 }
 
-export interface EncryptedStudentUpdateFields {
-  profileCiphertext: string;
-  profileIv: string;
-  profileAuthTag: string;
-  mkAdminWrapped?: string;
-  mkKdfIterations?: number;
-}
-
 /**
- * Encrypts a newly created student's profile with a fresh per-student random 256-bit Master Key (DEK),
- * and wraps that Master Key with the Admin KEK.
- * (`mk_pin_wrapped` will be populated when the student's card is issued with an initial PIN.)
+ * Generates a fresh 256-bit Master Key (DEK) for a new student and wraps it with ADMIN_KEK_AES_KEY.
+ * No encrypted profile is stored in MySQL: admin info lives in `information_student`,
+ * while the encrypted profile payload is written onto the Java Card chip on issuance.
  */
-export function encryptNewStudentProfile(
-  studentId: string,
-  profile: StudentProfilePayload
-): EncryptedStudentCreateFields {
+export function createStudentMasterKeyFields(studentId: string): StudentMasterKeyInitFields {
   const mk = generateMasterKey();
   try {
-    const encrypted = encryptProfileWithKey(profile, mk);
     const mkAdminWrapped = wrapMasterKeyWithAdminKek(mk, studentId);
     return {
-      profileCiphertext: encrypted.ciphertext,
-      profileIv: encrypted.ivHex,
-      profileAuthTag: encrypted.authTagHex,
       mkAdminWrapped,
       mkKdfIterations: DEFAULT_KDF_ITERATIONS,
     };
@@ -72,37 +57,143 @@ export function encryptNewStudentProfile(
 }
 
 /**
- * Decrypts a student's profile using the Admin KEK path (for admin portal / internal flows).
- * Supports both 2-layer wrapped records (`mkAdminWrapped != null`) and legacy direct-encrypted records.
+ * Converts an `InformationStudent` row into a normalized `StudentProfilePayload`.
  */
-export function decryptStudentProfileWithAdmin(student: Student): StudentProfilePayload {
-  const payload = {
-    ciphertext: student.profileCiphertext,
-    ivHex: student.profileIv,
-    authTagHex: student.profileAuthTag,
-  };
-
-  if (student.mkAdminWrapped) {
-    const mk = unwrapMasterKeyWithAdminKek(student.mkAdminWrapped, student.studentId);
-    try {
-      return decryptProfileWithKey<StudentProfilePayload>(payload, mk);
-    } finally {
-      zeroize(mk);
-    }
+export function infoRowToProfile(
+  info: InformationStudent | null | undefined,
+  fallbackStudentId: string
+): StudentProfilePayload {
+  if (!info) {
+    return {
+      studentCode: fallbackStudentId,
+      fullName: fallbackStudentId,
+      dateOfBirth: '',
+      email: '',
+      phone: '',
+      hometown: '',
+      permanentAddress: '',
+      fatherName: '',
+      fatherPhone: '',
+      motherName: '',
+      motherPhone: '',
+      faculty: '',
+      major: '',
+      className: '',
+      academicYear: '',
+      status: 'ACTIVE',
+      walletStatus: 'ACTIVE',
+    };
   }
-
-  return decryptProfile<StudentProfilePayload>(payload);
+  return {
+    studentCode: info.studentId,
+    fullName: info.fullName || info.studentId,
+    dateOfBirth: info.dateOfBirth || '',
+    email: info.email || '',
+    phone: info.phone || '',
+    hometown: info.hometown || '',
+    permanentAddress: info.permanentAddress || '',
+    fatherName: info.fatherName || '',
+    fatherPhone: info.fatherPhone || '',
+    motherName: info.motherName || '',
+    motherPhone: info.motherPhone || '',
+    faculty: info.faculty || '',
+    major: info.major || '',
+    className: info.className || '',
+    academicYear: info.academicYear || '',
+    status: info.status || 'ACTIVE',
+    walletStatus: info.walletStatus || 'ACTIVE',
+  };
 }
 
 /**
- * Decrypts a student's profile strictly via PIN-derived KEK:
- * KEK_PIN = PBKDF2-HMAC-SHA256(pin, mk_pin_salt, mk_kdf_iterations, 32B)
- * -> unwrap(mk_pin_wrapped, KEK_PIN, aad=studentId) -> MK
- * -> AES-256-GCM decrypt(profileCiphertext, MK) -> profile
+ * Ensures the student has a valid `mkAdminWrapped` and returns the unwrapped 32-byte MK.
+ * Caller MUST call `zeroize(mk)` in a `finally` block.
  */
-export function decryptStudentProfileWithPin(
+async function ensureAndUnwrapMasterKeyWithAdmin(
   student: Student,
-  pin: string
+  options?: { transaction?: Transaction }
+): Promise<Buffer> {
+  if (student.mkAdminWrapped) {
+    return unwrapMasterKeyWithAdminKek(student.mkAdminWrapped, student.studentId);
+  }
+
+  const mk = generateMasterKey();
+  const mkAdminWrapped = wrapMasterKeyWithAdminKek(mk, student.studentId);
+  await student.update(
+    {
+      mkAdminWrapped,
+      mkKdfIterations: student.mkKdfIterations || DEFAULT_KDF_ITERATIONS,
+    },
+    options
+  );
+  return mk;
+}
+
+/**
+ * Builds the compact profile object written in encrypted form onto the Java Card chip.
+ * Strips empty strings so the JSON fits comfortably inside the 960B chip ciphertext budget.
+ */
+function buildChipPayloadObject(
+  studentId: string,
+  profile: StudentProfilePayload
+): Record<string, string> {
+  const candidates: Array<[string, string | undefined]> = [
+    ['studentCode', studentId],
+    ['fullName', profile.fullName],
+    ['dateOfBirth', profile.dateOfBirth],
+    ['email', profile.email],
+    ['phone', profile.phone],
+    ['hometown', profile.hometown],
+    ['permanentAddress', profile.permanentAddress],
+    ['fatherName', profile.fatherName],
+    ['fatherPhone', profile.fatherPhone],
+    ['motherName', profile.motherName],
+    ['motherPhone', profile.motherPhone],
+    ['faculty', profile.faculty],
+    ['major', profile.major],
+    ['className', profile.className],
+    ['academicYear', profile.academicYear],
+  ];
+
+  const obj: Record<string, string> = {};
+  for (const [key, val] of candidates) {
+    const trimmed = val?.trim();
+    if (trimmed) {
+      obj[key] = trimmed;
+    }
+  }
+  return obj;
+}
+
+/**
+ * Encrypts the student's important profile fields with their per-student Master Key (AES-256-GCM)
+ * so the ciphertext can be stored directly on the Java Card chip via SET_PROFILE.
+ */
+export async function encryptCardProfileForChip(
+  student: Student,
+  profile: StudentProfilePayload,
+  options?: { transaction?: Transaction }
+): Promise<EncryptedProfilePayload> {
+  const mk = await ensureAndUnwrapMasterKeyWithAdmin(student, options);
+  try {
+    const chipPayload = buildChipPayloadObject(student.studentId, profile);
+    return encryptProfileWithKey(chipPayload, mk);
+  } finally {
+    zeroize(mk);
+  }
+}
+
+/**
+ * Decrypts the AES-256-GCM profile payload read directly from the Java Card chip
+ * strictly using the PIN-derived key:
+ *   KEK_PIN = PBKDF2-HMAC-SHA256(pin, mk_pin_salt, mk_kdf_iterations, 32B)
+ *   -> unwrap(mk_pin_wrapped, KEK_PIN, aad=studentId) -> MK
+ *   -> AES-256-GCM decrypt(chipEncryptedPayload, MK) -> StudentProfilePayload
+ */
+export function decryptCardProfileFromChipWithPin(
+  student: Student,
+  pin: string,
+  chipEncrypted: EncryptedProfilePayload
 ): StudentProfilePayload {
   if (!student.mkPinWrapped || !student.mkPinSalt) {
     throw new Error('Master key has not been wrapped with card PIN for this student.');
@@ -116,54 +207,25 @@ export function decryptStudentProfileWithPin(
     student.studentId
   );
   try {
-    return decryptProfileWithKey<StudentProfilePayload>(
-      {
-        ciphertext: student.profileCiphertext,
-        ivHex: student.profileIv,
-        authTagHex: student.profileAuthTag,
-      },
-      mk
-    );
+    return decryptProfileWithKey<StudentProfilePayload>(chipEncrypted, mk);
   } finally {
     zeroize(mk);
   }
 }
 
 /**
- * Prepares encrypted DB fields when updating a student's profile.
- * Reuses the student's existing Master Key (DEK) so `mkPinWrapped` remains valid without requiring the PIN.
- * Seamlessly upgrades legacy records (where `mkAdminWrapped` is null) to 2-layer wrapping.
+ * Decrypts the chip's encrypted profile payload using Admin KEK (for Admin "Đọc thẻ" diagnostics).
  */
-export function prepareProfileUpdateFields(
+export function decryptCardProfileFromChipWithAdmin(
   student: Student,
-  updatedProfile: StudentProfilePayload
-): EncryptedStudentUpdateFields {
-  if (student.mkAdminWrapped) {
-    const mk = unwrapMasterKeyWithAdminKek(student.mkAdminWrapped, student.studentId);
-    try {
-      const encrypted = encryptProfileWithKey(updatedProfile, mk);
-      return {
-        profileCiphertext: encrypted.ciphertext,
-        profileIv: encrypted.ivHex,
-        profileAuthTag: encrypted.authTagHex,
-      };
-    } finally {
-      zeroize(mk);
-    }
+  chipEncrypted: EncryptedProfilePayload
+): StudentProfilePayload {
+  if (!student.mkAdminWrapped) {
+    throw new Error('Admin wrapped master key is missing for this student.');
   }
-
-  // Legacy student record: upgrade to per-student Master Key + Admin KEK wrap
-  const mk = generateMasterKey();
+  const mk = unwrapMasterKeyWithAdminKek(student.mkAdminWrapped, student.studentId);
   try {
-    const encrypted = encryptProfileWithKey(updatedProfile, mk);
-    const mkAdminWrapped = wrapMasterKeyWithAdminKek(mk, student.studentId);
-    return {
-      profileCiphertext: encrypted.ciphertext,
-      profileIv: encrypted.ivHex,
-      profileAuthTag: encrypted.authTagHex,
-      mkAdminWrapped,
-      mkKdfIterations: DEFAULT_KDF_ITERATIONS,
-    };
+    return decryptProfileWithKey<StudentProfilePayload>(chipEncrypted, mk);
   } finally {
     zeroize(mk);
   }
@@ -174,44 +236,17 @@ export function prepareProfileUpdateFields(
  * Used during:
  * - Card issuance / retry provisioning / card reissue (initial PIN = 123456)
  * - Admin forgotten-PIN reset (recovers MK from `mkAdminWrapped` and re-wraps with reset PIN)
- * - Lazy upgrade for legacy cards issued before KDF key wrapping was enabled
  */
 export async function wrapStudentMasterKeyForPin(
   student: Student,
   pin: string,
   options?: { transaction?: Transaction }
 ): Promise<void> {
-  if (student.mkAdminWrapped) {
-    const mk = unwrapMasterKeyWithAdminKek(student.mkAdminWrapped, student.studentId);
-    try {
-      const pinWrap = wrapMasterKeyWithPin(mk, pin, student.studentId);
-      await student.update(
-        {
-          mkPinWrapped: pinWrap.wrapped,
-          mkPinSalt: pinWrap.saltHex,
-          mkKdfIterations: pinWrap.iterations,
-        },
-        options
-      );
-      return;
-    } finally {
-      zeroize(mk);
-    }
-  }
-
-  // Legacy student record without mkAdminWrapped: decrypt legacy profile and upgrade to 2-layer wrapping
-  const profile = decryptStudentProfileWithAdmin(student);
-  const mk = generateMasterKey();
+  const mk = await ensureAndUnwrapMasterKeyWithAdmin(student, options);
   try {
-    const encrypted = encryptProfileWithKey(profile, mk);
-    const mkAdminWrapped = wrapMasterKeyWithAdminKek(mk, student.studentId);
     const pinWrap = wrapMasterKeyWithPin(mk, pin, student.studentId);
     await student.update(
       {
-        profileCiphertext: encrypted.ciphertext,
-        profileIv: encrypted.ivHex,
-        profileAuthTag: encrypted.authTagHex,
-        mkAdminWrapped,
         mkPinWrapped: pinWrap.wrapped,
         mkPinSalt: pinWrap.saltHex,
         mkKdfIterations: pinWrap.iterations,
@@ -226,7 +261,7 @@ export async function wrapStudentMasterKeyForPin(
 /**
  * Re-wraps the student's Master Key when the student changes their card PIN.
  * Unwraps MK using `oldPin` (PBKDF2) and re-wraps MK using `newPin` + fresh random salt,
- * without needing to re-encrypt `profileCiphertext`.
+ * without needing to re-encrypt or re-write the encrypted data stored on the Java Card chip.
  */
 export async function rewrapStudentMasterKeyOnPinChange(
   student: Student,
@@ -249,7 +284,6 @@ export async function rewrapStudentMasterKeyOnPinChange(
         student.studentId
       );
     } catch {
-      // Fallback to Admin KEK recovery if mkPinWrapped was out of sync with chip PIN
       if (!student.mkAdminWrapped) {
         await wrapStudentMasterKeyForPin(student, newPin);
         return;

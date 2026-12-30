@@ -1,8 +1,7 @@
 import { Transaction as SequelizeTx } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import { AppError } from '../middlewares/errorHandler';
-import { Card, LedgerEntry, Order, PaymentChallenge, sequelize, Student, Transaction, Wallet } from '../models';
-import { safeDecryptProfile } from '../controllers/client/student.controller';
+import { Card, InformationStudent, LedgerEntry, Order, PaymentChallenge, sequelize, Transaction, Wallet } from '../models';
 import {
   buildSignTransactionPayload,
   decodeCardStatus,
@@ -62,8 +61,8 @@ export async function initiatePayment(params: {
     throw new AppError('Card has no registered ECDSA public key', 409, 'CARD_KEY_NOT_INITIALIZED');
   }
 
-  const student = await Student.findByPk(card.studentId);
-  if (student && safeDecryptProfile(student).walletStatus === 'SUSPENDED') {
+  const info = await InformationStudent.findByPk(card.studentId);
+  if (info?.walletStatus === 'SUSPENDED') {
     throw new AppError('Ví sinh viên đang bị tạm khóa, không thể thanh toán.', 423, 'WALLET_SUSPENDED');
   }
 
@@ -360,8 +359,8 @@ export async function confirmPayment(params: {
     if (lockedOrder.studentId && lockedOrder.studentId !== lockedCard.studentId) {
       throw new AppError('Order belongs to another student', 403, 'FORBIDDEN');
     }
-    const lockedStudent = await Student.findByPk(lockedCard.studentId, { transaction: t });
-    if (lockedStudent && safeDecryptProfile(lockedStudent).walletStatus === 'SUSPENDED') {
+    const lockedInfo = await InformationStudent.findByPk(lockedCard.studentId, { transaction: t });
+    if (lockedInfo?.walletStatus === 'SUSPENDED') {
       throw new AppError('Ví sinh viên đang bị tạm khóa, không thể thanh toán.', 423, 'WALLET_SUSPENDED');
     }
 

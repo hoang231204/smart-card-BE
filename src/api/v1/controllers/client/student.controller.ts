@@ -1,31 +1,22 @@
 import { Request, Response } from 'express';
 import { AppError } from '../../middlewares/errorHandler';
-import { Card, Student } from '../../models';
+import { Card, InformationStudent, Student } from '../../models';
 import { ensureAppletSelected, sendApduCommand } from '../../services/apdu.service';
-import { verifyCardPin } from '../../services/card.service';
+import { decryptChipProfileWithPin } from '../../services/card.service';
 import {
-  decryptStudentProfileWithAdmin,
-  decryptStudentProfileWithPin,
+  infoRowToProfile,
   type StudentProfilePayload,
-  wrapStudentMasterKeyForPin,
 } from '../../services/studentCrypto.service';
 import { DEFAULT_KDF_ITERATIONS } from '../../utils/aesCrypto';
 import { decodeCardStatus, encodeGetCardStatus } from '../../utils/apduCodec';
 
 export type { StudentProfilePayload };
 
-export function safeDecryptProfile(student: Student): StudentProfilePayload {
-  try {
-    return decryptStudentProfileWithAdmin(student);
-  } catch {
-    return { fullName: student.studentId };
-  }
-}
-
 /**
  * GET /api/v1/students/me
- * Returns basic profile info + photoBase64 for the authenticated student
- * without requiring an active card or PIN verification (for app header/home).
+ * Minimal unauthenticated-PIN identity for the app header ONLY:
+ * returns studentId, username, and account status (no personal info from DB).
+ * Full student profile is encrypted on the Java Card chip and only decrypted after PIN entry.
  */
 export async function getMyStudentProfile(req: Request, res: Response): Promise<void> {
   const studentId = req.user?.studentId;
@@ -33,34 +24,28 @@ export async function getMyStudentProfile(req: Request, res: Response): Promise<
     throw new AppError('Student profile not linked to this account', 403, 'FORBIDDEN');
   }
 
-  const student = await Student.findByPk(studentId);
+  const [student, info] = await Promise.all([
+    Student.findByPk(studentId),
+    InformationStudent.findByPk(studentId, { attributes: ['studentId', 'status'] }),
+  ]);
   if (!student) {
     throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
   }
-
-  const profile = safeDecryptProfile(student);
 
   res.status(200).json({
     success: true,
     data: {
       studentId: student.studentId,
-      fullName: profile.fullName || student.studentId,
-      dateOfBirth: profile.dateOfBirth ?? '',
-      email: profile.email ?? '',
-      faculty: profile.faculty ?? '',
-      major: profile.major ?? '',
-      className: profile.className ?? '',
-      academicYear: profile.academicYear ?? '',
-      status: profile.status ?? 'ACTIVE',
-      photoBase64: student.photoBase64 ?? null,
+      username: req.user?.username ?? student.studentId.toLowerCase(),
+      status: info?.status ?? 'ACTIVE',
     },
   });
 }
 
 /**
- * GET /api/v1/client/students/:studentId/profile
- * Verifies the student's active smart card is PIN-validated (validated = 1)
- * via GET_CARD_STATUS before decrypting AES-256-GCM profile data.
+ * GET /api/v1/admin/students/:studentId/profile & GET /api/v1/students/:studentId/profile
+ * - Admin/Operator: reads administrative record from `information_student`.
+ * - Student: requires PIN-validated session on chip (and directs them to PIN decrypt endpoint).
  */
 export async function getStudentProfile(req: Request, res: Response): Promise<void> {
   const studentId = String(req.params.studentId);
@@ -70,50 +55,54 @@ export async function getStudentProfile(req: Request, res: Response): Promise<vo
     throw new AppError('You can only view your own profile', 403, 'FORBIDDEN');
   }
 
-  const student = await Student.findByPk(studentId);
+  const [student, info] = await Promise.all([
+    Student.findByPk(studentId),
+    InformationStudent.findByPk(studentId),
+  ]);
   if (!student) {
     throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
   }
 
-  const card = requestedCardId
-    ? await Card.findOne({ where: { cardId: requestedCardId, studentId } })
-    : await Card.findOne({
-        where: { studentId, cardStatus: 'ACTIVE' },
-        order: [['createdAt', 'DESC']],
-      });
+  if (req.user?.role === 'STUDENT') {
+    const card = requestedCardId
+      ? await Card.findOne({ where: { cardId: requestedCardId, studentId } })
+      : await Card.findOne({
+          where: { studentId, cardStatus: 'ACTIVE' },
+          order: [['createdAt', 'DESC']],
+        });
 
-  if (!card) {
-    throw new AppError(
-      'No active smart card found for this student. Issue and verify PIN first.',
-      403,
-      'ACTIVE_CARD_REQUIRED'
-    );
+    if (!card) {
+      throw new AppError(
+        'No active smart card found for this student. Issue and verify PIN first.',
+        403,
+        'ACTIVE_CARD_REQUIRED'
+      );
+    }
+
+    const sessionId = await ensureAppletSelected(card);
+    const statusRes = await sendApduCommand({
+      sessionId,
+      cardId: card.cardId,
+      commandName: 'GET_CARD_STATUS',
+      commandHex: encodeGetCardStatus(),
+    });
+    const cardStatus = decodeCardStatus(statusRes.raw.data);
+
+    if (!cardStatus.pinValidated) {
+      throw new AppError(
+        'Card PIN has not been verified in this session. Please verify PIN before viewing profile.',
+        403,
+        'PIN_NOT_VERIFIED'
+      );
+    }
   }
 
-  const sessionId = await ensureAppletSelected(card);
-  const statusRes = await sendApduCommand({
-    sessionId,
-    cardId: card.cardId,
-    commandName: 'GET_CARD_STATUS',
-    commandHex: encodeGetCardStatus(),
-  });
-  const cardStatus = decodeCardStatus(statusRes.raw.data);
-
-  if (!cardStatus.pinValidated) {
-    throw new AppError(
-      'Card PIN has not been verified in this session. Please verify PIN before viewing profile.',
-      403,
-      'PIN_NOT_VERIFIED'
-    );
-  }
-
-  const profile = safeDecryptProfile(student);
+  const profile = infoRowToProfile(info, student.studentId);
 
   res.status(200).json({
     success: true,
     data: {
       studentId: student.studentId,
-      cardId: card.cardId,
       photoBase64: student.photoBase64 ?? null,
       profile: {
         ...profile,
@@ -125,9 +114,10 @@ export async function getStudentProfile(req: Request, res: Response): Promise<vo
 
 /**
  * POST /api/v1/students/:studentId/profile/decrypt
- * 1. Verifies PIN on the Java Card Applet (enforces 3-attempt hardware retry counter).
- * 2. Derives KEK_PIN = PBKDF2-HMAC-SHA256(pin, mk_pin_salt, mk_kdf_iterations, 32B).
- * 3. Unwraps per-student Master Key (mk_pin_wrapped) and decrypts profileCiphertext with MK.
+ * 1. Enforces first-time PIN change (`mustChangePin = false`).
+ * 2. Verifies PIN on the Java Card Applet (enforces 3-attempt hardware retry counter).
+ * 3. Reads encrypted AES-256-GCM profile directly from the Java Card chip (GET_PROFILE).
+ * 4. Derives KEK_PIN = PBKDF2-HMAC-SHA256(pin, mk_pin_salt, 100000, 32B) -> unwraps MK -> decrypts chip payload.
  */
 export async function decryptMyProfileWithPin(req: Request, res: Response): Promise<void> {
   const studentId = String(req.params.studentId);
@@ -137,10 +127,10 @@ export async function decryptMyProfileWithPin(req: Request, res: Response): Prom
     throw new AppError('You can only decrypt your own profile', 403, 'FORBIDDEN');
   }
 
-  if (!pin || !/^\d{4,8}$/.test(pin.trim())) {
-    throw new AppError('Mã PIN phải gồm 4-8 chữ số.', 400, 'INVALID_PIN_FORMAT');
+  const cleanPin = typeof pin === 'string' ? pin.trim() : '';
+  if (!cleanPin) {
+    throw new AppError('Vui lòng nhập mã PIN thẻ.', 400, 'INVALID_REQUEST');
   }
-  const cleanPin = pin.trim();
 
   const student = await Student.findByPk(studentId);
   if (!student) {
@@ -156,45 +146,30 @@ export async function decryptMyProfileWithPin(req: Request, res: Response): Prom
 
   if (!card) {
     throw new AppError(
-      'Không tìm thấy thẻ đang hoạt động của sinh viên.',
+      'Bạn chưa có thẻ sinh viên đang hoạt động.',
       403,
       'ACTIVE_CARD_REQUIRED'
     );
   }
 
-  // 1. Verify PIN on chip first (enforces 3-attempt lock & validates session)
-  await verifyCardPin(card.cardId, cleanPin);
-
-  // 2. Transparently upgrade legacy cards that were issued before PIN-KDF wrapping
-  if (!student.mkPinWrapped || !student.mkPinSalt) {
-    await wrapStudentMasterKeyForPin(student, cleanPin);
-  }
-
-  // 3. Derive KEK_PIN via PBKDF2-HMAC-SHA256, unwrap MK, and decrypt profile
-  let profile: StudentProfilePayload;
-  try {
-    profile = decryptStudentProfileWithPin(student, cleanPin);
-  } catch {
-    // Re-sync PIN wrap if chip PIN was verified OK but mk_pin_wrapped was stale
-    await wrapStudentMasterKeyForPin(student, cleanPin);
-    profile = decryptStudentProfileWithPin(student, cleanPin);
-  }
+  const { profile, photoBase64 } = await decryptChipProfileWithPin(card.cardId, cleanPin);
 
   res.status(200).json({
     success: true,
     data: {
       studentId: student.studentId,
       cardId: card.cardId,
-      photoBase64: student.photoBase64 ?? null,
+      photoBase64: photoBase64 ?? student.photoBase64 ?? null,
       kdf: {
         algorithm: 'PBKDF2-HMAC-SHA256',
         iterations: student.mkKdfIterations || DEFAULT_KDF_ITERATIONS,
         keyWrap: 'AES-256-GCM',
         decryptedByPinKdf: true,
+        source: 'JAVA_CARD_CHIP',
       },
       profile: {
         ...profile,
-        photoBase64: student.photoBase64 ?? null,
+        photoBase64: photoBase64 ?? student.photoBase64 ?? null,
       },
     },
   });

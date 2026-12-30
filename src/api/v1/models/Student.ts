@@ -15,9 +15,6 @@ export class Student extends Model<
 > {
   declare studentId: string;
   declare userId: ForeignKey<User['id']>;
-  declare profileCiphertext: string;
-  declare profileIv: string;
-  declare profileAuthTag: string;
   declare mkAdminWrapped: CreationOptional<string | null>;
   declare mkPinWrapped: CreationOptional<string | null>;
   declare mkPinSalt: CreationOptional<string | null>;
@@ -39,21 +36,6 @@ Student.init(
       allowNull: false,
       unique: true,
       field: 'user_id',
-    },
-    profileCiphertext: {
-      type: DataTypes.TEXT,
-      allowNull: false,
-      field: 'profile_ciphertext',
-    },
-    profileIv: {
-      type: DataTypes.CHAR(24),
-      allowNull: false,
-      field: 'profile_iv',
-    },
-    profileAuthTag: {
-      type: DataTypes.CHAR(32),
-      allowNull: false,
-      field: 'profile_auth_tag',
     },
     mkAdminWrapped: {
       type: DataTypes.TEXT,

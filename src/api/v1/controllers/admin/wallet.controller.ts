@@ -1,9 +1,7 @@
 import { Request, Response } from 'express';
 import { AppError } from '../../middlewares/errorHandler';
-import { Student, Transaction, Wallet } from '../../models';
+import { InformationStudent, Student, Transaction, Wallet } from '../../models';
 import { topUpWallet } from '../../services/wallet.service';
-import { prepareProfileUpdateFields } from '../../services/studentCrypto.service';
-import { safeDecryptProfile } from '../client/student.controller';
 
 export async function handleListWallets(req: Request, res: Response): Promise<void> {
   const where: Record<string, unknown> = {};
@@ -11,15 +9,14 @@ export async function handleListWallets(req: Request, res: Response): Promise<vo
     where.studentId = String(req.query.studentId);
   }
 
-  const [wallets, students] = await Promise.all([
+  const [wallets, infos] = await Promise.all([
     Wallet.findAll({ where, order: [['id', 'ASC']] }),
-    Student.findAll(),
+    InformationStudent.findAll({ attributes: ['studentId', 'walletStatus'] }),
   ]);
 
   const statusByStudent = new Map<string, string>();
-  for (const s of students) {
-    const profile = safeDecryptProfile(s);
-    statusByStudent.set(s.studentId, profile.walletStatus ?? 'ACTIVE');
+  for (const info of infos) {
+    statusByStudent.set(info.studentId, info.walletStatus ?? 'ACTIVE');
   }
 
   res.status(200).json({
@@ -87,11 +84,18 @@ export async function handleUpdateWalletStatus(req: Request, res: Response): Pro
     throw new AppError(`Wallet not found: ${id}`, 404, 'WALLET_NOT_FOUND');
   }
 
-  const student = await Student.findByPk(wallet.studentId);
-  if (student) {
-    const profile = safeDecryptProfile(student);
-    const encryptedFields = prepareProfileUpdateFields(student, { ...profile, walletStatus: status });
-    await student.update(encryptedFields);
+  const info = await InformationStudent.findByPk(wallet.studentId);
+  if (info) {
+    await info.update({ walletStatus: status });
+  } else {
+    const student = await Student.findByPk(wallet.studentId);
+    if (student) {
+      await InformationStudent.create({
+        studentId: wallet.studentId,
+        fullName: wallet.studentId,
+        walletStatus: status,
+      });
+    }
   }
 
   res.status(200).json({

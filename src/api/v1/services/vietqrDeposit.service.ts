@@ -1,10 +1,10 @@
 import { Transaction as SequelizeTx } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import { env } from '../../../config/env';
-import { safeDecryptProfile } from '../controllers/client/student.controller';
 import { AppError } from '../middlewares/errorHandler';
 import {
   Card,
+  InformationStudent,
   LedgerEntry,
   Order,
   sequelize,
@@ -85,7 +85,8 @@ export async function createVietqrDeposit(params: {
   if (!student) {
     throw new AppError(`Student not found: ${studentId}`, 404, 'STUDENT_NOT_FOUND');
   }
-  if (safeDecryptProfile(student).walletStatus === 'SUSPENDED') {
+  const info = await InformationStudent.findByPk(studentId);
+  if (info?.walletStatus === 'SUSPENDED') {
     throw new AppError('Ví sinh viên đang bị tạm khóa, không thể nạp tiền.', 423, 'WALLET_SUSPENDED');
   }
 
