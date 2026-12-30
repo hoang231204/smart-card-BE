@@ -40,7 +40,6 @@ export async function handleGetMyWallet(req: Request, res: Response): Promise<vo
     throw new AppError('Only student accounts have a personal wallet', 403, 'FORBIDDEN');
   }
 
-  await assertStudentPinVerified(studentId);
   const wallet = await getWalletByStudentId(studentId);
   res.status(200).json({ success: true, data: wallet });
 }
