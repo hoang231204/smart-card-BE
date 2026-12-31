@@ -13,6 +13,7 @@ import { LedgerEntry } from './LedgerEntry';
 import { Major } from './Major';
 import { Order } from './Order';
 import { PaymentChallenge } from './PaymentChallenge';
+import { PinResetRequest } from './PinResetRequest';
 import { Product } from './Product';
 import { ProductCategory } from './ProductCategory';
 import { Role } from './Role';
@@ -178,6 +179,7 @@ export {
   Wallet,
   Order,
   PaymentChallenge,
+  PinResetRequest,
   Transaction,
   LedgerEntry,
   DepositOrder,

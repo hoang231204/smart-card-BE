@@ -53,4 +53,12 @@ export const env = {
     maxAmount: Number(process.env.VIETQR_MAX_AMOUNT ?? 50000000),
     expireMinutes: Number(process.env.VIETQR_EXPIRE_MINUTES ?? 15),
   },
+  smtp: {
+    host: (process.env.SMTP_HOST ?? 'smtp.gmail.com').trim(),
+    port: Number(process.env.SMTP_PORT ?? 587),
+    secure: process.env.SMTP_SECURE === 'true',
+    user: (process.env.SMTP_USER ?? '').trim(),
+    pass: (process.env.SMTP_PASS ?? '').trim(),
+    from: (process.env.SMTP_FROM ?? process.env.SMTP_USER ?? '').trim(),
+  },
 } as const;

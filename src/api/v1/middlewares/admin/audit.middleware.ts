@@ -45,6 +45,10 @@ function resolveAdminAuditAction(method: string, path: string): { action: string
     if (m === 'PUT' || m === 'PATCH') return { action: 'ADMIN_STUDENT_UPDATE', label: 'Cập nhật sinh viên' };
     if (m === 'DELETE') return { action: 'ADMIN_STUDENT_DELETE', label: 'Xóa sinh viên' };
   }
+  if (p.startsWith('/pin-reset-requests')) {
+    if (p.endsWith('/approve')) return { action: 'ADMIN_PIN_RESET_APPROVE', label: 'Duyệt cấp lại mã PIN' };
+    if (p.endsWith('/reject')) return { action: 'ADMIN_PIN_RESET_REJECT', label: 'Từ chối yêu cầu cấp lại PIN' };
+  }
   if (p.startsWith('/cards')) {
     if (p.endsWith('/issue')) return { action: 'ADMIN_CARD_ISSUE', label: 'Phát hành thẻ' };
     if (p.endsWith('/retry-provision')) return { action: 'ADMIN_CARD_RETRY_PROVISION', label: 'Thử lại phát hành thẻ' };

@@ -13,6 +13,10 @@ import {
   handleUpdateCardProfile,
   handleVerifyPin,
 } from '../../controllers/client/card.controller';
+import {
+  handleCreatePinResetRequest,
+  handleListMyPinResetRequests,
+} from '../../controllers/admin/pinResetRequest.controller';
 import { authenticateClient } from '../../middlewares/client/auth.middleware';
 import {
   validateChangePin,
@@ -25,6 +29,8 @@ const router = Router();
 router.use(authenticateClient);
 
 router.get('/', handleListCards);
+router.post('/pin-reset-requests', handleCreatePinResetRequest);
+router.get('/pin-reset-requests/me', handleListMyPinResetRequests);
 router.get('/:id', handleGetCardById);
 router.get('/:id/on-card', handleReadCardOnChip);
 router.post('/:id/scan', handleScanCard);
