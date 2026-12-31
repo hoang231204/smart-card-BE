@@ -1171,8 +1171,34 @@ export async function decryptChipProfileWithPin(
     await wrapStudentMasterKeyForPin(student, pin);
   }
 
-  // 3. Read raw TLV profile bytes directly from the Java Card chip
   const sessionId = await ensureAppletSelected(card);
+
+  // 2.5 Auto-sync updated profile from information_student onto the chip when marked OUT_OF_SYNC
+  // (e.g. after Admin edited student fields on admin-web without knowing the student's PIN).
+  if (card.profileSyncStatus === 'OUT_OF_SYNC') {
+    const latestInfoRow = await InformationStudent.findByPk(student.studentId);
+    if (latestInfoRow) {
+      const latestProfile = infoRowToProfile(latestInfoRow, student.studentId);
+      const reEncryptedChip = await encryptCardProfileForChip(student, latestProfile);
+      const syncCmds = encodeEncryptedProfileChunks({
+        studentCode: student.studentId,
+        ivHex: reEncryptedChip.ivHex,
+        authTagHex: reEncryptedChip.authTagHex,
+        ciphertext: reEncryptedChip.ciphertext,
+      });
+      for (const cmdHex of syncCmds) {
+        await sendApduCommand({
+          sessionId,
+          cardId: card.cardId,
+          commandName: 'SET_PROFILE',
+          commandHex: cmdHex,
+        });
+      }
+      await card.update({ profileSyncStatus: 'SYNCED' });
+    }
+  }
+
+  // 3. Read raw TLV profile bytes directly from the Java Card chip
   const profileChunks: Buffer[] = [];
   let profileOffset = 0;
   for (let i = 0; i < 6; i += 1) {
