@@ -7,10 +7,20 @@ export interface EmailSendResult {
 }
 
 function isSmtpConfigured(): boolean {
-  return Boolean(env.smtp.host && env.smtp.user && env.smtp.pass);
+  return Boolean((env.smtp.service || env.smtp.host) && env.smtp.user && env.smtp.pass);
 }
 
 function createTransporter() {
+  if (env.smtp.service) {
+    return nodemailer.createTransport({
+      service: env.smtp.service,
+      auth: {
+        user: env.smtp.user,
+        pass: env.smtp.pass,
+      },
+    });
+  }
+
   return nodemailer.createTransport({
     host: env.smtp.host,
     port: env.smtp.port,
