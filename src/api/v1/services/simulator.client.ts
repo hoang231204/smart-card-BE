@@ -161,7 +161,7 @@ export class SimulatorClient {
     if (ins === '10' || ins === '30') {
       return ['card:use', 'card:provision'];
     }
-    if (ins === '60' || ins === '61' || ins === '62') {
+    if (ins === '23' || ins === '60' || ins === '61' || ins === '62') {
       return ['card:use', 'card:admin'];
     }
     return ['card:use'];
