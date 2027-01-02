@@ -61,5 +61,7 @@ export const env = {
     user: (process.env.SMTP_USER ?? process.env.SMTP_MAIL ?? '').trim(),
     pass: (process.env.SMTP_PASS ?? '').trim(),
     from: (process.env.SMTP_FROM ?? process.env.SMTP_USER ?? process.env.SMTP_MAIL ?? '').trim(),
+    webhookUrl: (process.env.MAIL_WEBHOOK_URL ?? '').trim(),
+    webhookSecret: (process.env.MAIL_WEBHOOK_SECRET ?? '').trim(),
   },
 } as const;
